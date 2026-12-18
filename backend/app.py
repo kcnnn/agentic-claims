@@ -1,5 +1,5 @@
 import httpx
-from . import semantic
+from . import semantic, scope
 from pathlib import Path
 from contextlib import closing
 from datetime import datetime, timezone
@@ -134,6 +134,33 @@ def suggest(cid):
         current['semantic'] = dict(model=semantic.MODEL, at=now(), matches=matches,
                                    candidates=len(pairs))
         event(current, 'AI suggestions', f'{semantic.MODEL} proposed {len(matches)} of {len(pairs)} pairs')
+        save(current)
+        return current
+
+
+@app.post('/api/claims/{cid}/scope')
+def review_scope(cid):
+    claim = load(cid)[0]
+    if claim['status'] != 'review':
+        raise HTTPException(409, 'Claim must be open for review.')
+    groups = scope.sections(claim['result']['findings'])
+    if not groups:
+        raise HTTPException(422, 'Scope review requires recognized shingle installation or removal items.')
+    if len(json.dumps(groups)) > 24000:
+        raise HTTPException(422, 'Roofing items exceed the AI input limit.')
+    if not os.getenv('OPENAI_API_KEY'):
+        raise HTTPException(503, 'Set OPENAI_API_KEY on the server to enable scope review.')
+    try:
+        checks = scope.analyze(groups)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
+        raise HTTPException(502, 'Scope review failed. Previous results are unchanged.')
+    with LOCK:
+        current = load(cid)[0]
+        if current['status'] != 'review':
+            raise HTTPException(409, 'Review has closed.')
+        current['scope_review'] = dict(model=semantic.MODEL, at=now(), checks=checks,
+                                       sections=len(groups))
+        event(current, 'AI scope review', f'{semantic.MODEL} suggested {len(checks)} checks across {len(groups)} sections')
         save(current)
         return current
 

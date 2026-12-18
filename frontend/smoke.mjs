@@ -17,6 +17,7 @@ await click('Load sample');
 await click('Create sample claim');
 await click('Run comparison');
 await wait(()=>document.body.textContent.includes('$165.00'),'net delta');
+await wait(()=>button('Check roofing scope'),'scope review available');
 for(let i=0;i<3;i++){await click('Review →');await click('Save review');await wait(()=>!document.querySelector('.overlay'),'review saved')}
 await click('Approve report');
 await click('Confirm approval');

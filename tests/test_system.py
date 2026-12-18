@@ -92,4 +92,37 @@ class SemanticTests(unittest.TestCase):
         from backend.semantic import candidates
         for i in (10,11):
             self.assertEqual(candidates(run(*sample(i),'a','b')['findings']), [])
+
+class ScopeTests(unittest.TestCase):
+    setUp = ApiTests.setUp
+    tearDown = ApiTests.tearDown
+
+    def test_scope_evidence_and_guardrails(self):
+        import json
+        from unittest.mock import patch
+        cid = self.client.post('/api/samples/5').json()['id']
+        url = '/api/claims/' + cid
+        original = self.client.post(url + '/run').json()['result']
+        # Sample 5 has shingles on both estimates and drip edge only on contractor.
+        with patch.dict(service.os.environ, OPENAI_API_KEY='test'), patch('backend.semantic.httpx.post') as post:
+            def check(*items):
+                content = json.dumps({'checks': items})
+                post.return_value.json.return_value = {'choices':[{'message':{'content':content}}]}
+                return self.client.post(url + '/scope')
+            item = dict(section=0, activity='DRIP', reason='Check whether edge metal is bundled.')
+            saved = check(item).json()['scope_review']
+            self.assertEqual(saved['checks'][0]['sides'], ['carrier'])
+            self.assertEqual(saved['checks'][0]['evidence'], ['F001','F002'])
+            payload = post.call_args.kwargs['json']
+            self.assertFalse(payload['store'])
+            self.assertNotIn('amount_cents', payload['messages'][1]['content'])
+            for bad in (dict(item,section=8),dict(item,activity='SHINGLE'),dict(item,activity='UNKNOWN')):
+                self.assertEqual(check(bad).status_code,502)
+            self.assertEqual(check(item,item).status_code,502)
+            self.assertEqual(self.client.get(url).json()['scope_review'], saved)
+            missing = check(dict(item,activity='UNDERLAY')).json()['scope_review']
+            self.assertEqual(missing['checks'][0]['sides'], ['carrier','contractor'])
+            self.assertEqual(check().json()['scope_review']['checks'], [])
+            self.assertEqual(self.client.get(url).json()['result'], original)
+
 if __name__=='__main__': unittest.main()

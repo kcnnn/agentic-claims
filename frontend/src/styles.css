@@ -3,3 +3,5 @@
 .ai-review{margin:16px 0;padding:16px;background:#f0f9f8;border:1px solid #bfdfdb;border-radius:12px;font-size:14px;line-height:1.5;overflow-wrap:anywhere;color:#154644}
 .ai-review p{margin:6px 0 10px}
 .ai-review article{padding-top:10px;border-top:1px solid #bfdfdb}
+.ai-review summary{cursor:pointer;font-weight:600}
+.ai-review details{margin-bottom:12px}

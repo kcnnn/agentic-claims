@@ -42,6 +42,7 @@ function App(){
  {claim.error&&<div className="error">{claim.error}</div>}
  <div className="tasks">{claim.tasks.map((t,i)=><div className={'task '+t.status} key={t.id}><span className="task-number">{t.status==='complete'?'✓':i+1}</span><div><b>{t.name}</b><small>{statusLabel[t.status]||t.status}{t.elapsed_ms!=null?' · '+t.elapsed_ms+' ms':''}</small></div></div>)}</div>
  {result&&<><div className="summary"><Metric label="Carrier subtotal" value={money(totals.carrier_cents)}/><Metric label="Contractor subtotal" value={money(totals.contractor_cents)}/><Metric label="Net difference" value={money(totals.delta_cents)} detail="Contractor minus carrier" accent/></div>
+ {result && <ScopeReview claim={claim} busy={busy} onRun={()=>action(async()=>update(await post("/claims/"+selected+"/scope")))}/>}
  {result && <Suggestions claim={claim} busy={busy} onSuggest={()=>action(async()=>update(await post("/claims/"+selected+"/suggest")))}/>}
  <div className="tabs">{['findings','verification','audit'].map(t=><button key={t} className={t===tab?'current':''} onClick={()=>setTab(t)}>{t==='findings'?'Findings ('+result.findings.length+')':t==='verification'?'Verification':'Audit trail'}</button>)}</div>
  {tab==='findings'&&<><div className="section-bar"><div><b>{flagged.length} flagged · {outstanding.length} open</b><small>Quantity {money(totals.quantity_cents)} · Pricing {money(totals.pricing_cents)} · Scope {money(totals.scope_cents)}</small></div><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All findings</option><option value="flagged">Flagged</option><option value="open">Open review</option></select></div>
@@ -61,6 +62,37 @@ function App(){
  {dialog.type==='approve'&&<form onSubmit={approve}><h2>Approve reconciliation report</h2><p>This records a review decision. Original amounts remain unchanged, including findings rejected with notes. It does not authorize payment.</p><label>Reviewer<input required value={reviewer} onChange={e=>setReviewer(e.target.value)}/></label><label>Approval note<textarea value={note} onChange={e=>setNote(e.target.value)}/></label><button className="primary full" disabled={busy}>Confirm approval</button></form>}
  {error&&<p className="error">{error}</p>}</div></div>}
  </div>}
+function ScopeReview({claim,busy,onRun}){
+ const review=claim.scope_review
+ const findings=claim.result.findings
+ const eligible=findings.some(f=>f.key[0] && ['SHINGLE','TEAROFF'].includes(f.key[2]))
+ if(!review && !(eligible && claim.status==='review')) return null
+ return <section className="ai-review">
+   <b>AI roofing scope review</b>
+   {claim.status==='review' && <>
+     <p>Check for related work that may be missing from either estimate. Sends descriptions, codes, units and anonymous section numbers with finding IDs to OpenAI. Synthetic data only. API charges may apply.</p>
+     <button className="secondary" disabled={busy} onClick={onRun}>{review?'Refresh scope review':'Check roofing scope'}</button>
+   </>}
+   {review && <>
+     <p>{review.model} · {new Date(review.at).toLocaleString()} · {review.sections} sections reviewed</p>
+     <p>{review.checks.length?'Verify each suggestion against the source. Work may be bundled or listed under another name.':'No checks suggested. This does not establish that the scope is complete.'}</p>
+     {review.checks.map(check=>{
+       const refs=findings.filter(f=>check.evidence.includes(f.id))
+       return <article key={check.activity+refs[0].id}>
+         <b>{check.activity} · {refs[0].key[0]}</b>
+         <div>Check the {check.sides.join(' and ')} estimate{check.sides.length>1?'s':''}</div>
+         <p>{check.reason}</p>
+         <details><summary>Source evidence · {check.evidence.join(', ')}</summary>
+           {refs.map(f=>['left','right'].map((field,i)=>f[field].map(row=>{
+             const side=i?'contractor':'carrier'
+             return <p key={row.id}><a href={'/api/claims/'+claim.id+'/source/'+side}>{side} PDF</a> · p. {row.evidence.page}, line {row.evidence.line} · {row.description}</p>
+           })))}
+         </details>
+       </article>
+     })}
+   </>}
+ </section>
+}
 function Suggestions({claim,busy,onSuggest}){
  const ai=claim.semantic
  const findings=claim.result.findings
