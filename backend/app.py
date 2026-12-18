@@ -1,0 +1,161 @@
+from pathlib import Path
+from contextlib import closing
+from datetime import datetime, timezone
+from uuid import uuid4
+from threading import Lock
+import sqlite3,json,time,os,csv,io
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi.responses import Response, FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from typing import Literal
+from .engine import run, STAGES, money
+from .fixtures import CASES,sample
+
+ROOT=Path(__file__).resolve().parents[1]
+DB=Path(os.getenv('CLAIMS_DB',str(ROOT/'data'/'claims.sqlite3')))
+app=FastAPI(title='Agentic Claims OS',version='0.1.0')
+LOCK=Lock()
+def now(): return datetime.now(timezone.utc).isoformat()
+def connect():
+    DB.parent.mkdir(parents=True,exist_ok=True)
+    conn=sqlite3.connect(DB,timeout=15)
+    conn.execute('CREATE TABLE IF NOT EXISTS claims (id TEXT PRIMARY KEY, state TEXT NOT NULL, carrier BLOB NOT NULL, contractor BLOB NOT NULL)')
+    conn.execute('CREATE TABLE IF NOT EXISTS eval_runs (id INTEGER PRIMARY KEY, result TEXT NOT NULL)')
+    return conn
+
+def save(state,a=None,b=None):
+    with closing(connect()) as c,c:
+        if a is not None: c.execute('INSERT INTO claims VALUES (?,?,?,?)',(state['id'],json.dumps(state),a,b))
+        else: c.execute('UPDATE claims SET state=? WHERE id=?',(json.dumps(state),state['id']))
+
+def load(cid):
+    with closing(connect()) as c:
+        row=c.execute('SELECT state,carrier,contractor FROM claims WHERE id=?',(cid,)).fetchone()
+    if not row: raise HTTPException(404,'Claim not found')
+    return json.loads(row[0]),row[1],row[2]
+
+def event(s,action,detail): s['audit'].append(dict(at=now(),action=action,detail=detail))
+def create(title,a,b,an,bn):
+    s=dict(id='CLM-'+uuid4().hex[:8].upper(),title=title.strip()[:100] or 'Untitled claim',created=now(),status='ready',files=[an,bn],
+           tasks=[dict(id=k,name=n,description=d,status='pending',elapsed_ms=None,error=None,mode='Deterministic worker',depends_on=[STAGES[i-1][0]] if i else []) for i,(k,n,d) in enumerate(STAGES)],
+           result=None,audit=[],error=None)
+    event(s,'Created','Two source documents saved locally'); save(s,a,b); return s
+
+@app.get('/api/claims')
+def list_claims():
+    with closing(connect()) as c: rows=c.execute('SELECT state FROM claims ORDER BY rowid DESC').fetchall()
+    return [json.loads(r[0]) for r in rows]
+@app.get('/api/claims/{cid}')
+def get_claim(cid): return load(cid)[0]
+@app.get('/api/samples')
+def samples(): return [dict(id=i,title=c[0]) for i,c in enumerate(CASES,1)]
+@app.post('/api/samples/{idx}')
+def use_sample(idx:int):
+    if not 1<=idx<=len(CASES): raise HTTPException(404,'Sample not found')
+    a,b=sample(idx); return create(CASES[idx-1][0],a,b,f'{idx:02d}-carrier.pdf',f'{idx:02d}-contractor.pdf')
+
+@app.post('/api/claims')
+async def upload(title:str=Form(...),carrier:UploadFile=File(...),contractor:UploadFile=File(...)):
+    a=await carrier.read(10*1024*1024+1); b=await contractor.read(10*1024*1024+1)
+    if any(len(x)>10*1024*1024 or not x.startswith(b'%PDF-') for x in (a,b)): raise HTTPException(400,'Both files must be PDFs no larger than 10 MB.')
+    return create(title,a,b,Path(carrier.filename or 'carrier.pdf').name,Path(contractor.filename or 'contractor.pdf').name)
+
+@app.get('/api/claims/{cid}/source/{side}')
+def source(cid,side:Literal['carrier','contractor']):
+    s,a,b=load(cid)
+    return Response(a if side=='carrier' else b,media_type='application/pdf',headers={'Content-Disposition':'attachment'})
+
+@app.post('/api/claims/{cid}/run')
+def execute(cid):
+    # Single local workflow worker; a durable audit trail, not a distributed queue.
+    with LOCK:
+        s,a,b=load(cid)
+        if s['status'] in ('review','approved'): raise HTTPException(409,'Completed claim cannot be rerun; create a new revision.')
+        s.update(status='running',result=None,error=None)
+        for t in s['tasks']: t.update(status='pending',elapsed_ms=None,error=None)
+        event(s,'Run started','Six worker stages'); save(s)
+        timers={}
+        def progress(k,status,error):
+            t=next(t for t in s['tasks'] if t['id']==k)
+            if status=='running': timers[k]=time.perf_counter()
+            t.update(status=status,error=error,elapsed_ms=None if status=='running' else round((time.perf_counter()-timers[k])*1000,2))
+            event(s,k+': '+status,error or t['name']); save(s)
+        try:
+            s['result']=run(a,b,*s['files'],progress); s['status']='review'
+            event(s,'Review required','Reconciliation ready; no coverage or payment decision made')
+        except Exception as e:
+            s.update(status='failed',error=str(e)); event(s,'Run failed',str(e))
+        save(s); return s
+
+class Decision(BaseModel):
+    decision:Literal['accepted','rejected','needs_review']
+    reviewer:str=Field(min_length=1,max_length=80)
+    note:str=Field(default='',max_length=2000)
+@app.post('/api/claims/{cid}/findings/{fid}/review')
+def review(cid,fid,body:Decision):
+    with LOCK:
+        s,_,_=load(cid)
+        if s['status']!='review': raise HTTPException(409,'Claim is not open for review')
+        f=next((f for f in s['result']['findings'] if f['id']==fid),None)
+        if not f: raise HTTPException(404,'Finding not found')
+        if not body.reviewer.strip() or (body.decision!='accepted' and not body.note.strip()): raise HTTPException(400,'Reviewer and exception note required.')
+        f['decision']=dict(**body.model_dump(),at=now())
+        event(s,'Finding reviewed',f"{fid}: {body.decision} by {body.reviewer}"); save(s); return s
+
+class Approve(BaseModel):
+    reviewer:str=Field(min_length=1,max_length=80)
+    note:str=Field(default='',max_length=2000)
+@app.post('/api/claims/{cid}/approve')
+def approve(cid,body:Approve):
+    with LOCK:
+        s,_,_=load(cid)
+        if s['status']!='review' or not s['result']['verification']['passed']: raise HTTPException(409,'Verification and open review required.')
+        if not body.reviewer.strip(): raise HTTPException(400,'Reviewer required.')
+        if any(f['review_required'] and (not f['decision'] or f['decision']['decision']=='needs_review') for f in s['result']['findings']): raise HTTPException(409,'Resolve every flagged finding first.')
+        if any(f['decision'] and f['decision']['decision']=='needs_review' for f in s['result']['findings']): raise HTTPException(409,'Open exception remains.')
+        s['status']='approved'; s['approval']=dict(**body.model_dump(),at=now())
+        event(s,'Report approved',f'{body.reviewer}: {body.note}'); save(s); return s
+
+@app.get('/api/claims/{cid}/report')
+def report(cid):
+    s,_,_=load(cid)
+    if not s['result']: raise HTTPException(409,'Run comparison first')
+    return Response(json.dumps(s,indent=2),media_type='application/json',headers={'Content-Disposition':f'attachment; filename="{cid}-reconciliation.json"'})
+
+@app.get('/api/claims/{cid}/csv')
+def export_csv(cid):
+    s,_,_=load(cid)
+    if not s['result']: raise HTTPException(409,'Run comparison first')
+    output=io.StringIO(); w=csv.writer(output)
+    def safe(v): return "'"+v if isinstance(v,str) and v[:1] in ('=','+','-','@','\t','\r') else v
+    w.writerow(['Claim','Report status','Finding','Section','Code','Unit','Carrier USD','Contractor USD','Delta USD','Quantity USD','Price USD','Scope USD','Flags','Evidence references','Decision','Reviewer note'])
+    for f in s['result']['findings']:
+        dec=f['decision'] or {}; evidence='; '.join(f"{r['evidence']['side']} p{r['evidence']['page']} l{r['evidence']['line']}" for r in f['left']+f['right'])
+        w.writerow([safe(x) for x in [cid,s['status'],f['id'],*f['key'],money(f['left_cents']),money(f['right_cents']),money(f['delta_cents']),money(f['quantity_cents']),money(f['price_cents']),money(f['scope_cents']),', '.join(f['kinds']),evidence,dec.get('decision','pending'),dec.get('note','')]])
+    return Response(output.getvalue(),media_type='text/csv',headers={'Content-Disposition':f'attachment; filename="{cid}.csv"'})
+
+@app.get('/api/evals/latest')
+def latest_eval():
+    with closing(connect()) as c:
+        row=c.execute('SELECT result FROM eval_runs ORDER BY id DESC LIMIT 1').fetchone()
+    return json.loads(row[0]) if row else None
+
+@app.post('/api/evals')
+def evaluate():
+    results=[]
+    for i,(title,a,b,delta,groups,kinds) in enumerate(CASES,1):
+        start=time.perf_counter()
+        try:
+            r=run(*sample(i),'carrier.pdf','contractor.pdf')
+            actual=r['totals']['delta_cents']; actual_kinds=sorted(set(k for f in r['findings'] for k in f['kinds']))
+            checks={'Extraction row count':len(r['left_rows'])==len(a) and len(r['right_rows'])==len(b),'Delta':actual==delta,'Group count':len(r['findings'])==groups,'Discrepancy flags':actual_kinds==sorted(kinds),'Verification':r['verification']['passed']}
+            results.append(dict(id=i,title=title,passed=all(checks.values()),expected_delta=delta,actual_delta=actual,expected_kinds=kinds,actual_kinds=actual_kinds,checks=checks,ms=round((time.perf_counter()-start)*1000,2)))
+        except Exception as e: results.append(dict(id=i,title=title,passed=False,error=str(e)))
+    report=dict(results=results,passed=sum(x['passed'] for x in results),total=len(results),run_at=now(),scope='Synthetic cases only; not a real-world accuracy measurement.')
+    with closing(connect()) as c,c:
+        c.execute('INSERT INTO eval_runs(result) VALUES (?)',(json.dumps(report),))
+    return report
+
+dist=ROOT/'frontend'/'dist'
+if dist.exists(): app.mount('/',StaticFiles(directory=dist,html=True),name='frontend')

@@ -1,1 +1,124 @@
-# agentic-claims
+# Agentic Claims OS — v0.1
+
+A runnable local prototype of a virtual property-claims estimate reconciliation department. The first production line processes two synthetic text-based estimates, identifies differences, preserves evidence, tests mechanical correctness and routes findings to a human reviewer. It does **not** pay claims or make coverage decisions.
+
+## Quick start (macOS, Linux, Windows)
+
+Requires Python 3.11+ and Node.js 24 LTS for the frontend build. No API key, Verisk access, Docker or external database is required.
+
+1. Clone the repository or extract the ZIP and open the `agentic-claims` folder.
+2. In Terminal, run:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+cd frontend
+npm ci
+npm run build
+cd ..
+python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+```
+
+On Windows PowerShell use `py -m venv .venv` and `.venv\Scripts\Activate.ps1` instead of the first two commands.
+
+3. Open **http://127.0.0.1:8000** in a browser.
+4. Click **Load sample** → **Mixed reconciliation** (case 20) → **Create sample claim** → **Run comparison**.
+5. Review the source-linked findings, record decisions and approve the report. Download CSV or JSON.
+6. Open **Evaluations** and click **Run 20 cases**. This executes the actual PDF comparison engine, not a precomputed score.
+7. Try **New claim** using any matching pair of PDFs from `samples/`.
+
+Your claims, original PDF bytes, review decisions, audit events, worker status and latest evaluation results persist in `data/claims.sqlite3`. To reset the local demo, stop the server and delete that file. The interface is unauthenticated: keep it local and only use synthetic data.
+
+### For active React development
+
+In one terminal run the FastAPI command above; in a separate terminal:
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+Open the URL printed by Vite (normally http://localhost:5173). The API proxy points to port 8000. To rebuild the bundled frontend, run `npm run build` from `frontend/`, then restart FastAPI.
+
+### Test and regenerate fixtures
+
+From the project root:
+
+```bash
+python -m unittest discover -s tests -v
+python -m backend.fixtures
+```
+
+The benchmark gold labels are explicit expected numbers, group counts and discrepancy kinds in `backend/fixtures.py`. They are not calculated by the matching algorithm. The PDF generation uses the same cents utility as extraction; independent real-world gold labels are still needed.
+
+## What actually runs
+
+| Worker | Input | Output | Execution |
+|---|---|---|---|
+| Extraction | Two PDFs | Normalized rows + file hash/page/raw line | Deterministic pypdf parser |
+| Matching | Rows | Groups by section, unit, code/curated alias | Deterministic matcher |
+| Scope | Groups | Unmatched scope, quantities | Deterministic |
+| Pricing | Groups | Quantity/rate/scope attribution | Decimal arithmetic and cents |
+| Verification | Rows and findings | Conservation, evidence, arithmetic checks | Independent mechanical checks |
+| Reporting | Verified findings | Persistent report and CSV/JSON | Deterministic |
+| Human review | Report | Accept/reject/escalate and approval | Actual local user control |
+
+**Simulated concept:** the six workers represent future specialized AI agents. They are real functional code modules, not live model-powered agents; no LLM calls, token consumption, semantic embeddings, autonomous agent negotiation or cloud swarms. The application has a synchronous sequential workflow with persistent stages, timing and audit events, not a parallel/distributed task queue. The verification worker tests internal consistency, not the correctness of coverage or physical damage.
+
+### Supported PDF format
+
+The prototype deliberately supports text PDFs with machine-readable rows and an explicit line-item total. See included examples. Each line is:
+
+```
+LINE | 1 | Main roof | SHINGLE | Laminated composition shingles | 10 | SQ | 100 | 1000.00
+LINE ITEM TOTAL | 1000.00
+```
+
+Use positive quantities, nonnegative rates/amounts, unique line IDs, and a subtotal equal to the exact computed sum of rows. Max 50 pages and 10 MB per PDF. No encrypted, scanned, arbitrary carrier/OCR, multi-line vendor layouts, item taxes, O&P, depreciation, or net claim settlement totals. The sample codes are fictional. The parser fails closed if declared totals are absent/inconsistent; it cannot detect every valid-looking omission where totals are also changed. It accepts only the documented format, not exported Xactimate PDFs in general.
+
+### Matching and financial semantics
+
+- Groups never combine different sections or units. Exact codes and a small curated alias dictionary are used; uncertain equivalences become separate scope findings or description/group review flags.
+- A one-to-many group combines quantity and value within the same key. This is not a bundle decomposition engine and cannot identify duplicates reliably.
+- Signed differences are contractor subtotal minus carrier subtotal.
+- For comparable matched groups, quantity contribution uses carrier weighted rate, and price contribution receives the remainder. Scope-only groups assign the whole difference to scope. Rounding is to cents.
+- Review decisions annotate the original reconciliation without changing any amounts. Rejected findings require a note, remain visible, and must be considered by the reader. Approving a report is not approving an estimate or a payment.
+
+## Architecture
+
+```
+React UI -> FastAPI -> SQLite (claim record and original PDFs)
+                  -> extraction -> matching -> scope -> pricing
+                  -> verification -> report -> human review
+                  -> synthetic eval runner -> persisted evaluation results
+```
+
+`backend/engine.py` contains separately callable worker functions. `backend/app.py` provides the state store, API and workflow runner. `backend/fixtures.py` contains 20 synthetic cases/expected outcomes and PDF creation. `tests/test_system.py` exercises the API and engine. `frontend/src/` contains the React app; `frontend/dist/` is its compiled bundle. OpenAPI explorer: http://127.0.0.1:8000/docs.
+
+## Continue development in Codex
+
+Create a fresh private GitHub repo, initialize this folder, and push only after reviewing the files:
+
+```bash
+git init
+git add .
+git commit -m "Working synthetic estimate reconciliation department"
+```
+
+Set up the repository in Codex. Read `AGENTS.md` for constraints, workflow and next steps. Ask Codex to begin with a more robust parser and independent gold labels rather than adding a swarm first.
+
+## Production readiness gaps
+
+Authentication/authorization, secure storage and access logs, retention controls, segmentation, real-world performance, PDF sandboxing, request/resource limits at server edge, error recovery across worker crashes, safe distributed execution, independently validated gold data, model integration, and carrier-specific requirements are not implemented. This software is a local demonstration, not an insurance decision system. Do not upload employer or customer information. No employer claims data or proprietary software integration is included.
+
+### Frontend smoke test (optional)
+
+With the built bundle present, start a disposable backend in one terminal:
+
+```bash
+CLAIMS_DB=/tmp/claims-smoke.sqlite3 python -m uvicorn backend.app:app --host 127.0.0.1 --port 8766
+```
+
+Then run `cd frontend && npm ci && node smoke.mjs` in another terminal. The smoke test drives the React DOM using jsdom with the actual FastAPI API (not a rendered graphical browser). Use a clean test database; it creates a sample claim, runs the reconciliation, reviews three flagged findings, approves the report and runs evals. The full visual browser check could not run in the build environment because the Chromium executable was missing.

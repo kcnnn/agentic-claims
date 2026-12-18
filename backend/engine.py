@@ -1,0 +1,143 @@
+"""Deterministic, independently callable worker stages. No model calls."""
+from collections import defaultdict, Counter
+from decimal import Decimal, ROUND_HALF_UP
+from io import BytesIO
+from pypdf import PdfReader
+import re, hashlib
+
+D = Decimal
+def cents(n): return int((D(n)*100).quantize(D('1'), rounding=ROUND_HALF_UP))
+def money(n): return f'{D(n)/100:.2f}'
+def normalize(s): return ' '.join(re.findall(r'[a-z0-9]+', s.lower()))
+ALIASES = {
+    'laminated composition shingles':'SHINGLE','architectural asphalt shingles':'SHINGLE',
+    'asphalt architectural shingles':'SHINGLE','remove composition shingles':'TEAROFF',
+    'tear off asphalt shingles':'TEAROFF','synthetic underlayment':'UNDERLAY',
+    'roofing underlayment synthetic':'UNDERLAY','drip edge metal':'DRIP',
+    'metal drip edge':'DRIP','ridge cap shingles':'RIDGE','starter course':'STARTER',
+    'pipe jack flashing':'PIPE','roof vent':'VENT','ice water barrier':'ICE',
+}
+KNOWN = set(ALIASES.values())
+def canonical(row):
+    # Code-first, only map a different code via a curated description alias.
+    code = row['code'].upper()
+    return (normalize(row['section']), row['unit'].upper(), code if code in KNOWN else ALIASES.get(normalize(row['description']),code))
+
+class ParseError(ValueError): pass
+
+def extract(data, side, filename):
+    if not data.startswith(b'%PDF-'): raise ParseError('File must be a PDF.')
+    if len(data)>10*1024*1024: raise ParseError('Limit: 10 MB per PDF.')
+    try:
+        reader=PdfReader(BytesIO(data))
+        if reader.is_encrypted: raise ParseError('Encrypted PDFs are unsupported.')
+        if len(reader.pages)>50: raise ParseError('Limit: 50 pages per PDF.')
+        rows=[]; declared=[]; seen=set(); digest=hashlib.sha256(data).hexdigest()
+        for page_idx,page in enumerate(reader.pages,1):
+            for line_idx,line in enumerate((page.extract_text() or '').splitlines(),1):
+                line=line.strip()
+                if line.startswith('LINE |'):
+                    parts=[p.strip() for p in line.split('|')]
+                    if len(parts)!=9: raise ParseError(f'Malformed row on page {page_idx}, line {line_idx}.')
+                    _,rid,section,code,desc,qty,unit,rate,total=parts
+                    if not all([rid,section,code,desc,unit]) or rid in seen: raise ParseError('Empty or duplicate line ID.')
+                    q=D(qty); p=D(rate.replace('$','').replace(',','')); t=D(total.replace('$','').replace(',',''))
+                    if not all(x.is_finite() and x>=0 and x<=D('100000000') for x in [q,p,t]) or q==0: raise ParseError('Invalid numeric field.')
+                    if cents(q*p)!=cents(t): raise ParseError(f'Line {rid}: source arithmetic mismatch.')
+                    seen.add(rid)
+                    rows.append(dict(id=f'{side}-{rid}',section=section,code=code,description=desc,quantity=str(q),unit=unit.upper(),rate=str(p),amount_cents=cents(t),
+                                     evidence=dict(side=side,file=filename,page=page_idx,line=line_idx,raw=line,sha256=digest)))
+                elif line.startswith('LINE ITEM TOTAL |'):
+                    declared.append(cents(D(line.split('|')[1].strip().replace('$','').replace(',',''))))
+        if not rows: raise ParseError('No supported line items found. Use included text-based sample PDFs; OCR and arbitrary carrier formats are not supported.')
+        if len(declared)!=1 or sum(r['amount_cents'] for r in rows)!=declared[0]:
+            raise ParseError('Missing or inconsistent declared line-item subtotal; incomplete extraction cannot proceed.')
+        return rows
+    except ParseError: raise
+    except Exception as exc: raise ParseError('PDF could not be parsed safely; check format and numeric fields.') from exc
+
+def match(left,right):
+    a,b=defaultdict(list),defaultdict(list)
+    for r in left: a[canonical(r)].append(r)
+    for r in right: b[canonical(r)].append(r)
+    out=[]
+    for i,key in enumerate(sorted(a.keys()|b.keys()),1):
+        A,B=a[key],b[key]
+        # Different descriptions with same unknown code can be ambiguous; flag for review.
+        method='unmatched'
+        if A and B:
+            method='code' if {r['code'] for r in A}=={r['code'] for r in B} else 'curated alias'
+            if len(A)>1 or len(B)>1: method+=' / grouped'
+        out.append(dict(id=f'F{i:03}',key=list(key),left=A,right=B,method=method))
+    return out
+
+def analyze_scope(groups):
+    for g in groups:
+        a,b=g['left'],g['right']
+        g['quantity_left']=str(sum((D(r['quantity']) for r in a),D(0)))
+        g['quantity_right']=str(sum((D(r['quantity']) for r in b),D(0)))
+        g['scope']='contractor only' if not a else 'carrier only' if not b else 'matched'
+        g['grouped']=len(a)>1 or len(b)>1
+    return groups
+
+def analyze_price(groups):
+    for g in groups:
+        a,b=g['left'],g['right']; A=sum(r['amount_cents'] for r in a); B=sum(r['amount_cents'] for r in b)
+        qa,qb=D(g['quantity_left']),D(g['quantity_right'])
+        delta=B-A; qty=price=scope=0
+        if a and b:
+            # Weighted effective rate in cents per unit; allocate residual to pricing.
+            ra=sum((D(r['quantity'])*D(r['rate']) for r in a),D(0))/qa
+            rb=sum((D(r['quantity'])*D(r['rate']) for r in b),D(0))/qb
+            qty=delta if ra==rb else cents((qb-qa)*ra)
+            price=delta-qty
+        else: scope=delta
+        kinds=[]
+        if not a or not b: kinds.append('scope')
+        if a and b and qa!=qb: kinds.append('quantity')
+        if a and b and ra!=rb: kinds.append('pricing')
+        if g['grouped']: kinds.append('grouped')
+        if 'alias' in g['method']: kinds.append('alias')
+        if a and b and {normalize(r['description']) for r in a}!={normalize(r['description']) for r in b} and 'alias' not in g['method']: kinds.append('description review')
+        g.update(left_cents=A,right_cents=B,delta_cents=delta,quantity_cents=qty,price_cents=price,scope_cents=scope,kinds=kinds,
+                 review_required=bool(kinds) or bool(delta),decision=None)
+    return groups
+
+def verify(left,right,groups):
+    a=[r for g in groups for r in g['left']]; b=[r for g in groups for r in g['right']]
+    checks={
+      'All extracted rows assigned exactly once':Counter(r['id'] for r in a)==Counter(r['id'] for r in left) and Counter(r['id'] for r in b)==Counter(r['id'] for r in right),
+      'Source evidence retained':all(r['evidence']['raw'] and r['evidence']['page']>=1 and len(r['evidence']['sha256'])==64 for r in a+b),
+      'Attribution reconciles per finding':all(g['delta_cents']==g['quantity_cents']+g['price_cents']+g['scope_cents']==g['right_cents']-g['left_cents'] for g in groups),
+      'Combined delta reconciles':sum(g['delta_cents'] for g in groups)==sum(r['amount_cents'] for r in right)-sum(r['amount_cents'] for r in left),
+      'Source rows recompute':all(cents(D(r['quantity'])*D(r['rate']))==r['amount_cents'] for r in a+b),
+    }
+    return dict(checks=checks,passed=all(checks.values()))
+
+STAGES=[
+ ('extract','Extraction','Reads supported PDF rows and captures source lines'),
+ ('match','Matching','Exact codes, curated aliases and section/unit-aware grouping'),
+ ('scope','Scope analysis','Identifies missing items and quantity differences'),
+ ('price','Pricing analysis','Integer-cent arithmetic and discrepancy attribution'),
+ ('verify','Verification','Checks row conservation, arithmetic and evidence'),
+ ('report','Reporting','Builds the structured reconciliation for review'),
+]
+def run(left_bytes,right_bytes,left_name,right_name,progress=lambda *args:None):
+    def stage(k,fn):
+        progress(k,'running',None)
+        try:
+            result=fn()
+        except Exception as e:
+            progress(k,'failed',str(e)); raise
+        progress(k,'complete',None); return result
+    left,right=stage('extract',lambda:(extract(left_bytes,'A',left_name),extract(right_bytes,'B',right_name)))
+    groups=stage('match',lambda:match(left,right))
+    stage('scope',lambda:analyze_scope(groups)); stage('price',lambda:analyze_price(groups))
+    verification=stage('verify',lambda:verify(left,right,groups))
+    def report():
+        if not verification['passed']: raise ValueError('Verification failed; human investigation required.')
+        A=sum(r['amount_cents'] for r in left); B=sum(r['amount_cents'] for r in right)
+        return dict(left_rows=left,right_rows=right,findings=groups,verification=verification,
+                    totals=dict(carrier_cents=A,contractor_cents=B,delta_cents=B-A,
+                    quantity_cents=sum(g['quantity_cents'] for g in groups),pricing_cents=sum(g['price_cents'] for g in groups),scope_cents=sum(g['scope_cents'] for g in groups)))
+    return stage('report',report)
