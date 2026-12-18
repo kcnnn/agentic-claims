@@ -65,7 +65,15 @@ The benchmark gold labels are explicit expected numbers, group counts and discre
 | Reporting | Verified findings | Persistent report and CSV/JSON | Deterministic |
 | Human review | Report | Accept/reject/escalate and approval | Actual local user control |
 
-**Simulated concept:** the six workers represent future specialized AI agents. They are real functional code modules, not live model-powered agents; no LLM calls, token consumption, semantic embeddings, autonomous agent negotiation or cloud swarms. The application has a synchronous sequential workflow with persistent stages, timing and audit events, not a parallel/distributed task queue. The verification worker tests internal consistency, not the correctness of coverage or physical damage.
+### Optional AI match suggestions
+
+Set `OPENAI_API_KEY` in the server environment before starting FastAPI. Keep the key out of the frontend and Git. Load sample 19, run comparison and click **Suggest matches**. The deterministic engine keeps the two special flashing entries separate because their codes differ. Check whether the model identifies this possible match. Sample 16 contains distinct items and should yield no suggestion.
+
+Only an explicit request to `POST /api/claims/{id}/suggest` invokes OpenAI GPT-4.1 mini. API charges may apply. Use synthetic data only. The server pairs unmatched groups with identical normalized sections and units and sends descriptions, units, pair numbers and finding IDs. The model has no tools. The server caps requests at 40 pairs and 24,000 serialized characters, uses a 25-second HTTP timeout and performs no automatic retries. Failed calls leave prior suggestions intact.
+
+The latest validated suggestions and explanations persist in claim state with model, timestamp and candidate count. The audit log records successful runs. Verify each suggestion against the source PDFs. Suggestions never change calculations, findings or decisions. The automated tests simulate provider responses. The 20-case benchmark measures only deterministic work. Evaluate live suggestions separately by tracking correct pairs, false positives and missed matches against independent labels.
+
+**Core workflow.** the six workers represent future specialized AI agents. They are real functional code modules, not live model-powered agents; the six stages make no LLM calls, token consumption, semantic embeddings, autonomous agent negotiation or cloud swarms. The application has a synchronous sequential workflow with persistent stages, timing and audit events, not a parallel/distributed task queue. The verification worker tests internal consistency, not the correctness of coverage or physical damage.
 
 ### Supported PDF format
 
@@ -111,7 +119,7 @@ Set up the repository in Codex. Read `AGENTS.md` for constraints, workflow and n
 
 ## Production readiness gaps
 
-Authentication/authorization, secure storage and access logs, retention controls, segmentation, real-world performance, PDF sandboxing, request/resource limits at server edge, error recovery across worker crashes, safe distributed execution, independently validated gold data, model integration, and carrier-specific requirements are not implemented. This software is a local demonstration, not an insurance decision system. Do not upload employer or customer information. No employer claims data or proprietary software integration is included.
+Authentication/authorization, secure storage and access logs, retention controls, segmentation, real-world performance, PDF sandboxing, request/resource limits at server edge, error recovery across worker crashes, safe distributed execution, independently validated gold data, and carrier-specific requirements are not implemented. This software is a local demonstration, not an insurance decision system. Do not upload employer or customer information. No employer claims data or proprietary software integration is included.
 
 ### Frontend smoke test (optional)
 

@@ -65,4 +65,31 @@ class ApiTests(unittest.TestCase):
         result=self.client.post('/api/evals').json()
         self.assertEqual(result['passed'],20)
 
+
+class SemanticTests(unittest.TestCase):
+    setUp = ApiTests.setUp
+    tearDown = ApiTests.tearDown
+
+    def test_advisory_only(self):
+        from unittest.mock import patch
+        from backend import semantic
+        cid = self.client.post('/api/samples/19').json()['id']
+        url = '/api/claims/' + cid
+        original = self.client.post(url + '/run').json()['result']
+        self.assertEqual([f['method'] for f in original['findings']], ['unmatched'] * 2)
+        with patch.dict(service.os.environ, OPENAI_API_KEY='test'), patch.object(semantic, 'request_matches') as model:
+            model.return_value = '{"matches":[{"pair":0,"reason":"Both describe special flashing."}]}'
+            self.assertEqual(self.client.post(url + '/suggest').status_code, 200)
+            saved = self.client.get(url).json()
+            self.assertEqual(saved['result'], original)
+            self.assertEqual(saved['semantic']['matches'][0]['ids'], ['F001','F002'])
+            self.assertEqual(model.call_args.args[0][0]['carrier'], ['Special flashing'])
+            model.return_value = '{"matches":[{"pair":9,"reason":"Invented"}]}'
+            self.assertEqual(self.client.post(url + '/suggest').status_code, 502)
+            self.assertEqual(self.client.get(url).json()['result'], original)
+
+    def test_incompatible_pairs_excluded(self):
+        from backend.semantic import candidates
+        for i in (10,11):
+            self.assertEqual(candidates(run(*sample(i),'a','b')['findings']), [])
 if __name__=='__main__': unittest.main()

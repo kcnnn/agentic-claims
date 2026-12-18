@@ -1,3 +1,5 @@
+import httpx
+from . import semantic
 from pathlib import Path
 from contextlib import closing
 from datetime import datetime, timezone
@@ -106,6 +108,35 @@ def review(cid,fid,body:Decision):
 class Approve(BaseModel):
     reviewer:str=Field(min_length=1,max_length=80)
     note:str=Field(default='',max_length=2000)
+@app.post('/api/claims/{cid}/suggest')
+def suggest(cid):
+    s = load(cid)[0]
+    if s['status'] != 'review':
+        raise HTTPException(409, 'Claim must be open for review.')
+    try:
+        pairs = semantic.candidates(s['result']['findings'])
+    except ValueError:
+        raise HTTPException(422, 'AI review supports up to 40 candidate pairs.')
+    if not pairs:
+        raise HTTPException(422, 'No unmatched pairs share a section and unit.')
+    if len(json.dumps(pairs)) > 24000:
+        raise HTTPException(422, 'Candidate descriptions exceed the AI input limit.')
+    if not os.getenv('OPENAI_API_KEY'):
+        raise HTTPException(503, 'Set OPENAI_API_KEY on the server to enable suggestions.')
+    try:
+        matches = semantic.suggest(pairs)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
+        raise HTTPException(502, 'AI review failed. Existing findings are unchanged.')
+    with LOCK:
+        current = load(cid)[0]
+        if current['status'] != 'review':
+            raise HTTPException(409, 'Review has closed.')
+        current['semantic'] = dict(model=semantic.MODEL, at=now(), matches=matches,
+                                   candidates=len(pairs))
+        event(current, 'AI suggestions', f'{semantic.MODEL} proposed {len(matches)} of {len(pairs)} pairs')
+        save(current)
+        return current
+
 @app.post('/api/claims/{cid}/approve')
 def approve(cid,body:Approve):
     with LOCK:

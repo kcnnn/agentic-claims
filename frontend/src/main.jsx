@@ -42,6 +42,7 @@ function App(){
  {claim.error&&<div className="error">{claim.error}</div>}
  <div className="tasks">{claim.tasks.map((t,i)=><div className={'task '+t.status} key={t.id}><span className="task-number">{t.status==='complete'?'✓':i+1}</span><div><b>{t.name}</b><small>{statusLabel[t.status]||t.status}{t.elapsed_ms!=null?' · '+t.elapsed_ms+' ms':''}</small></div></div>)}</div>
  {result&&<><div className="summary"><Metric label="Carrier subtotal" value={money(totals.carrier_cents)}/><Metric label="Contractor subtotal" value={money(totals.contractor_cents)}/><Metric label="Net difference" value={money(totals.delta_cents)} detail="Contractor minus carrier" accent/></div>
+ {result && <Suggestions claim={claim} busy={busy} onSuggest={()=>action(async()=>update(await post("/claims/"+selected+"/suggest")))}/>}
  <div className="tabs">{['findings','verification','audit'].map(t=><button key={t} className={t===tab?'current':''} onClick={()=>setTab(t)}>{t==='findings'?'Findings ('+result.findings.length+')':t==='verification'?'Verification':'Audit trail'}</button>)}</div>
  {tab==='findings'&&<><div className="section-bar"><div><b>{flagged.length} flagged · {outstanding.length} open</b><small>Quantity {money(totals.quantity_cents)} · Pricing {money(totals.pricing_cents)} · Scope {money(totals.scope_cents)}</small></div><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All findings</option><option value="flagged">Flagged</option><option value="open">Open review</option></select></div>
  <div className="table-wrap"><table><thead><tr><th>Line item / evidence</th><th>Carrier</th><th>Contractor</th><th>Difference</th><th>Review</th></tr></thead><tbody>{visible.map(f=><tr key={f.id}><td><b>{(f.left[0]||f.right[0]).description}</b><small>{f.key[0]} · {f.key[1]} · {f.method}</small><div className="tags">{f.kinds.map(k=><span key={k}>{k}</span>)}</div></td><td>{money(f.left_cents)}</td><td>{money(f.right_cents)}</td><td className={f.delta_cents?'delta':''}>{money(f.delta_cents)}</td><td><button className="link" onClick={()=>openFinding(f)}>{f.decision?.decision|| (f.review_required?'Review':'Inspect')} →</button></td></tr>)}</tbody></table>{!visible.length&&<p className="empty small">No findings in this view.</p>}</div>
@@ -60,5 +61,29 @@ function App(){
  {dialog.type==='approve'&&<form onSubmit={approve}><h2>Approve reconciliation report</h2><p>This records a review decision. Original amounts remain unchanged, including findings rejected with notes. It does not authorize payment.</p><label>Reviewer<input required value={reviewer} onChange={e=>setReviewer(e.target.value)}/></label><label>Approval note<textarea value={note} onChange={e=>setNote(e.target.value)}/></label><button className="primary full" disabled={busy}>Confirm approval</button></form>}
  {error&&<p className="error">{error}</p>}</div></div>}
  </div>}
+function Suggestions({claim,busy,onSuggest}){
+ const ai=claim.semantic
+ const findings=claim.result.findings
+ const eligible=findings.some(a=>a.scope==='carrier only' && findings.some(b=>
+   b.scope==='contractor only' && a.key[0]===b.key[0] && a.key[1]===b.key[1]))
+ if(!ai && !(eligible && claim.status==='review')) return null
+ return <section className="ai-review">
+   <b>AI match suggestions</b>
+   {claim.status==='review' && <>
+     <p>Send unmatched item descriptions, units and finding IDs to OpenAI. Use synthetic data only. API charges may apply.</p>
+     <button className="secondary" disabled={busy} onClick={onSuggest}>{ai?'Refresh suggestions':'Suggest matches'}</button>
+   </>}
+   {ai && <>
+     <p>{ai.model} · {ai.matches.length} suggestions from {ai.candidates} pairs. Verify against the PDFs. Totals and decisions remain unchanged.</p>
+     {ai.matches.map(({ids,reason})=><article key={ids[0]}>
+       {ids.map((id,i)=>{
+         const f=findings.find(x=>x.id===id)
+         return <div key={id}><b>{i?'Contractor':'Carrier'} {id}</b> · {[...f.left,...f.right].map(r=>r.description).join(', ')}</div>
+       })}
+       <p>{reason}</p>
+     </article>)}
+   </>}
+ </section>
+}
 function Metric({label,value,detail,accent}){return <div className={'metric '+(accent?'accent':'')}><span>{label}</span><strong>{value}</strong>{detail&&<small>{detail}</small>}</div>}
 createRoot(document.getElementById('root')).render(<App/>);
