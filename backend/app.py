@@ -1,5 +1,5 @@
 import httpx
-from . import semantic, scope, explanation
+from . import semantic, scope, explanation, evidence
 from pathlib import Path
 from contextlib import closing
 from datetime import datetime, timezone
@@ -108,6 +108,39 @@ def review(cid,fid,body:Decision):
 class Approve(BaseModel):
     reviewer:str=Field(min_length=1,max_length=80)
     note:str=Field(default='',max_length=2000)
+@app.post('/api/claims/{cid}/findings/{fid}/evidence')
+def review_evidence(cid, fid, ai: bool = False):
+    claim, a, b = load(cid)
+    if claim['status'] != 'review':
+        raise HTTPException(409, 'Claim must be open for review.')
+    finding = next((f for f in claim['result']['findings'] if f['id'] == fid), None)
+    if not finding:
+        raise HTTPException(404, 'Finding not found.')
+    review = evidence.assess(finding, a, b, claim['files'])
+    if ai and review['citations']:
+        data = evidence.model_input(review)
+        if len(json.dumps(data)) > 24000:
+            raise HTTPException(422, 'Evidence exceeds the AI input limit.')
+        if not os.getenv('OPENAI_API_KEY'):
+            raise HTTPException(503, 'Set OPENAI_API_KEY to request an AI question.')
+        try:
+            review['ai'] = evidence.ask(data)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
+            raise HTTPException(502, 'AI evidence request failed. Previous results are unchanged.')
+    with LOCK:
+        current = load(cid)[0]
+        if current['status'] != 'review':
+            raise HTTPException(409, 'Review has closed.')
+        reviews = current.setdefault('evidence_reviews', {})
+        previous = reviews.get(fid, {})
+        if not ai and 'ai' in previous and all(previous.get(k)==v for k,v in review.items()):
+            review['ai'] = previous['ai']
+        reviews[fid] = dict(at=now(), **review)
+        action = 'AI evidence question' if ai and 'ai' in review else 'Evidence check'
+        event(current, action, f"{fid} · {review['status']}")
+        save(current)
+        return current
+
 @app.post('/api/claims/{cid}/findings/{fid}/explain')
 def explain_finding(cid, fid):
     claim = load(cid)[0]

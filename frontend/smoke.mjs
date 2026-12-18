@@ -18,7 +18,7 @@ await click('Create sample claim');
 await click('Run comparison');
 await wait(()=>document.body.textContent.includes('$165.00'),'net delta');
 await wait(()=>button('Check roofing scope'),'scope review available');
-for(let i=0;i<3;i++){await click('Review →');await wait(()=>button('Explain difference'),'explanation available');await click('Save review');await wait(()=>!document.querySelector('.overlay'),'review saved')}
+for(let i=0;i<3;i++){await click('Review →');await wait(()=>button('Explain difference'),'explanation available');await click('Check evidence');await wait(()=>button('Suggest verification question'),'source citations');await click('Save review');await wait(()=>!document.querySelector('.overlay'),'review saved')}
 await click('Approve report');
 await click('Confirm approval');
 await wait(()=>document.querySelector('.claim-header .badge.approved'),'report approval');

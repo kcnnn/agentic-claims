@@ -73,6 +73,16 @@ For semantic matching, an explicit request to `POST /api/claims/{id}/suggest` in
 
 The latest validated suggestions and explanations persist in claim state with model, timestamp and candidate count. The audit log records successful runs. Verify each suggestion against the source PDFs. Suggestions never change calculations, findings or decisions. The automated tests simulate provider responses. The 20-case benchmark measures only deterministic work. Evaluate live suggestions separately by tracking correct pairs, false positives and missed matches against independent labels.
 
+### Check source evidence
+
+Run sample 11, open a finding and click **Check evidence**. The local check identifies the same shingle code under different units and cites both estimates. Sample 18 highlights conflicting descriptions. Each citation identifies the PDF, page and extracted text line. Click the PDF link to download the original.
+
+During review, `POST /api/claims/{cid}/findings/{fid}/evidence` reruns the existing comparison on the saved PDFs and compares the selected finding, including source hashes and locations, excluding reviewer decisions. A mismatch or parse failure returns an unverified result. This tests reproducibility with the same parser. It cannot detect all extraction errors, authenticate documents, establish actual damage or verify completed work. A one-sided finding may reflect bundled work.
+
+**Suggest verification question** adds `?ai=true`. GPT-4.1 mini receives row references, sides, descriptions, units, related-row indicators and local assessment notes and status. Use synthetic data only. No tools, PDF files or separate pricing fields are provided. The server rejects duplicate or unknown references and requires citations from each available side. Check the question yourself. Citation validation cannot establish relevance. Requests have a 24,000-character input limit, a 25-second HTTP timeout and no automatic retries. Provider failures preserve the previous review.
+
+Successful checks update `evidence_reviews[fid]` in claim state and JSON exports and append audit events. They never change totals or decisions. Automated tests cover status labels, changed citations, decision preservation and simulated AI responses. Evaluate live questions separately for relevance and citation accuracy.
+
 ### Explain a difference
 
 Run sample 4 and open **Review**. The calculated breakdown works offline. Ten squares at $100 versus twelve at $110 yields a $320 increase, with $200 attributed to quantity and $120 to pricing.
