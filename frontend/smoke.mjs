@@ -22,9 +22,25 @@ for(let i=0;i<3;i++){await click('Review →');await wait(()=>button('Explain di
 await click('Approve report');
 await click('Confirm approval');
 await wait(()=>document.querySelector('.claim-header .badge.approved'),'report approval');
+await click('Draft locally');
+await wait(()=>document.body.textContent.includes('Net adjustment requested · $165.00'),'supplement total');
+function typeIn(selector,value){
+ const field=document.querySelector(selector)
+ Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field),'value').set.call(field,value)
+ field.dispatchEvent(new window.Event('input',{bubbles:true}))
+}
+typeIn('.supplement textarea','Please review the attached comparison.')
+await click('Save edits')
+await wait(()=>document.body.textContent.includes('version 2'),'saved supplement')
+typeIn('.supplement input','Sample reviewer')
+await click('Approve supplement')
+const link=await wait(()=>document.querySelector('.supplement a'),'approved download')
+const letter=await (await fetch(link.getAttribute('href'))).text()
+assert(letter.includes('Please review the attached comparison.'))
+assert(letter.includes('$165.00'))
 await click('Evaluations');
 await click('Run 20 cases');
 await wait(()=>document.body.textContent.includes('20 / 20'),'benchmark');
 assert(document.body.textContent.includes('100%'));
-console.log('DOM + live API smoke test passed: sample, comparison, 3 reviews, approval, 20 eval cases.');
+console.log('DOM + live API smoke test passed: sample, comparison, 3 reviews, approval, supplement edit and download, 20 eval cases.');
 dom.window.close();

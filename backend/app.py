@@ -1,5 +1,5 @@
 import httpx
-from . import semantic, scope, explanation, evidence
+from . import semantic, scope, explanation, evidence, supplement
 from pathlib import Path
 from contextlib import closing
 from datetime import datetime, timezone
@@ -235,6 +235,78 @@ def approve(cid,body:Approve):
         if any(f['decision'] and f['decision']['decision']=='needs_review' for f in s['result']['findings']): raise HTTPException(409,'Open exception remains.')
         s['status']='approved'; s['approval']=dict(**body.model_dump(),at=now())
         event(s,'Report approved',f'{body.reviewer}: {body.note}'); save(s); return s
+
+@app.post('/api/claims/{cid}/supplement')
+def draft_supplement(cid, ai: bool = False):
+    claim, a, b = load(cid)
+    if claim['status'] != 'approved' or 'supplement' in claim:
+        raise HTTPException(409, 'An approved report without an existing supplement is required.')
+    try:
+        draft, data = supplement.prepare(claim, a, b)
+    except ValueError:
+        raise HTTPException(409, 'A positive accepted net and reproducible source evidence are required.')
+    if ai:
+        if not os.getenv('OPENAI_API_KEY'):
+            raise HTTPException(503, 'Set OPENAI_API_KEY or use the local template.')
+        if len(json.dumps(data)) > 24000:
+            raise HTTPException(422, 'Use the local template for this many items.')
+        try:
+            draft['body'] = supplement.draft_body(data)
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
+            raise HTTPException(502, 'AI drafting failed. Try the local template.')
+    with LOCK:
+        current = load(cid)[0]
+        if current != claim:
+            raise HTTPException(409, 'Report changed. Reload before drafting.')
+        source = semantic.MODEL if ai else 'Local template'
+        current['supplement'] = dict(**draft, version=1, source=source, status='draft', at=now())
+        event(current, 'Supplement drafted', source)
+        save(current)
+        return current
+
+
+def open_draft(claim, version):
+    draft = claim.get('supplement')
+    if not draft or draft['status'] != 'draft' or draft['version'] != version:
+        raise HTTPException(409, 'Draft unavailable or changed. Reload the claim.')
+    return draft
+
+
+@app.post('/api/claims/{cid}/supplement/edit')
+def edit_supplement(cid, edit: supplement.Edit):
+    if not 1 <= len(edit.body.strip()) <= 5000:
+        raise HTTPException(422, 'Enter up to 5,000 characters.')
+    with LOCK:
+        state = load(cid)[0]
+        draft = open_draft(state, edit.version)
+        draft.update(body=edit.body.strip(), version=edit.version+1, at=now())
+        event(state, 'Supplement edited', f"Version {draft['version']}")
+        save(state)
+        return state
+
+
+@app.post('/api/claims/{cid}/supplement/approve')
+def approve_supplement(cid, approval: supplement.Approval):
+    reviewer = approval.reviewer.strip()
+    if not 1 <= len(reviewer) <= 80 or not reviewer.isprintable():
+        raise HTTPException(422, 'Enter a reviewer name.')
+    with LOCK:
+        state = load(cid)[0]
+        draft = open_draft(state, approval.version)
+        draft.update(status='approved', reviewer=reviewer, approved_at=now())
+        event(state, 'Supplement approved', f"Version {approval.version} by {reviewer}")
+        save(state)
+        return state
+
+
+@app.get('/api/claims/{cid}/supplement')
+def download_supplement(cid):
+    draft = load(cid)[0].get('supplement')
+    if not draft or draft['status'] != 'approved':
+        raise HTTPException(409, 'Approve the supplement before download.')
+    letter = '\n\n'.join(draft[k] for k in ('heading','body','schedule','closing'))
+    return Response(letter+'\n', media_type='text/plain',
+                    headers={'Content-Disposition':f'attachment; filename="{cid}-supplement.txt"'})
 
 @app.get('/api/claims/{cid}/report')
 def report(cid):

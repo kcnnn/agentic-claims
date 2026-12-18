@@ -5,3 +5,6 @@
 .ai-review article{padding-top:10px;border-top:1px solid #bfdfdb}
 .ai-review summary{cursor:pointer;font-weight:600}
 .ai-review details{margin-bottom:12px}
+.supplement pre{white-space:pre-wrap;font:inherit;background:white;border:1px solid #bfdfdb;border-radius:8px;padding:14px}
+.supplement label{display:block;margin:12px 0}
+.supplement textarea,.supplement input{display:block;width:100%;margin-top:6px;font:inherit;padding:10px;border:1px solid #99bbb7;border-radius:6px}

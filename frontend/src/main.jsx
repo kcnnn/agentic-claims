@@ -42,6 +42,7 @@ function App(){
  {claim.error&&<div className="error">{claim.error}</div>}
  <div className="tasks">{claim.tasks.map((t,i)=><div className={'task '+t.status} key={t.id}><span className="task-number">{t.status==='complete'?'✓':i+1}</span><div><b>{t.name}</b><small>{statusLabel[t.status]||t.status}{t.elapsed_ms!=null?' · '+t.elapsed_ms+' ms':''}</small></div></div>)}</div>
  {result&&<><div className="summary"><Metric label="Carrier subtotal" value={money(totals.carrier_cents)}/><Metric label="Contractor subtotal" value={money(totals.contractor_cents)}/><Metric label="Net difference" value={money(totals.delta_cents)} detail="Contractor minus carrier" accent/></div>
+ {claim.status==="approved" && <Supplement key={claim.id+"-"+claim.supplement?.version} claim={claim} busy={busy} submit={(path,data)=>action(async()=>update(await post("/claims/"+selected+"/supplement"+path,data)))}/>}
  {result && <ScopeReview claim={claim} busy={busy} onRun={()=>action(async()=>update(await post("/claims/"+selected+"/scope")))}/>}
  {result && <Suggestions claim={claim} busy={busy} onSuggest={()=>action(async()=>update(await post("/claims/"+selected+"/suggest")))}/>}
  <div className="tabs">{['findings','verification','audit'].map(t=><button key={t} className={t===tab?'current':''} onClick={()=>setTab(t)}>{t==='findings'?'Findings ('+result.findings.length+')':t==='verification'?'Verification':'Audit trail'}</button>)}</div>
@@ -62,6 +63,38 @@ function App(){
  {dialog.type==='approve'&&<form onSubmit={approve}><h2>Approve reconciliation report</h2><p>This records a review decision. Original amounts remain unchanged, including findings rejected with notes. It does not authorize payment.</p><label>Reviewer<input required value={reviewer} onChange={e=>setReviewer(e.target.value)}/></label><label>Approval note<textarea value={note} onChange={e=>setNote(e.target.value)}/></label><button className="primary full" disabled={busy}>Confirm approval</button></form>}
  {error&&<p className="error">{error}</p>}</div></div>}
  </div>}
+function Supplement({claim,busy,submit}){
+ const draft=claim.supplement
+ const [body,setBody]=useState(draft?.body||'')
+ const [name,setName]=useState('')
+ const net=claim.result.findings.reduce((n,f)=>n+(f.decision?.decision==='accepted'?f.delta_cents:0),0)
+ if(!draft) return <section className="ai-review">
+   <b>Supplement request · {money(net)} accepted net</b>
+   {net<=0?<p>A request requires a positive balance after accepted credits.</p>:<>
+     <p>Recheck the approved report against both PDFs and include accepted increases and credits. Nothing is sent to the carrier.</p>
+     <button disabled={busy} className="secondary" onClick={()=>submit('')}>Draft locally</button>
+     <p>AI drafting sends accepted item descriptions, units, difference types and adjustment directions to OpenAI. Synthetic data only. API charges may apply.</p>
+     <button disabled={busy} className="secondary" onClick={()=>submit('?ai=true')}>Draft with AI</button>
+   </>}
+ </section>
+ const editable=draft.status==='draft'
+ const dirty=body.trim()!==draft.body
+ return <section className="ai-review supplement">
+   <b>Supplement · {draft.status} · version {draft.version} · {draft.source}</b>
+   <pre>{draft.heading}</pre>
+   {editable?<label>Request text<textarea rows="5" maxLength={5000} value={body} disabled={busy} onChange={e=>setBody(e.target.value)}/></label>:<p>{draft.body}</p>}
+   <pre>{draft.schedule}</pre><p>{draft.closing}</p>
+   {editable?<>
+     <button className="secondary" disabled={busy||!dirty||!body.trim()} onClick={()=>submit('/edit',{body,version:draft.version})}>Save edits</button>
+     <p>Check the wording and figures before approval. Approval locks this version for download. It does not send the request.</p>
+     <label>Approver name<input value={name} maxLength={80} onChange={e=>setName(e.target.value)}/></label>
+     <button className="primary" disabled={busy||dirty||!name.trim()} onClick={()=>submit('/approve',{reviewer:name,version:draft.version})}>Approve supplement</button>
+   </>:<>
+     <p>Approved by {draft.reviewer} · {new Date(draft.approved_at).toLocaleString()}</p>
+     <a className="secondary" href={'/api/claims/'+claim.id+'/supplement'}>Download supplement (.txt)</a>
+   </>}
+ </section>
+}
 function EvidenceReview({claim,f,busy,onCheck}){
  const review=claim.evidence_reviews?.[f.id]
  const editable=claim.status==='review'

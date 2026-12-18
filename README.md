@@ -73,6 +73,14 @@ For semantic matching, an explicit request to `POST /api/claims/{id}/suggest` in
 
 The latest validated suggestions and explanations persist in claim state with model, timestamp and candidate count. The audit log records successful runs. Verify each suggestion against the source PDFs. Suggestions never change calculations, findings or decisions. The automated tests simulate provider responses. The 20-case benchmark measures only deterministic work. Evaluate live suggestions separately by tracking correct pairs, false positives and missed matches against independent labels.
 
+### Draft a supplement request
+
+In sample 20, accept the three flagged differences and approve the report. **Draft locally** creates a letter from the accepted increases and credits. The $90 and $155 increases less the $80 credit produce a $165 request. Rejected and zero-dollar findings are omitted. A positive accepted balance is required. The server reruns the comparison on the stored PDFs and blocks drafting on a mismatch.
+
+Edit the request text, save it, and check the fixed schedule of amounts and PDF citations. Enter an approver name and select **Approve supplement** to lock the text and enable the plain-text download. Approval is separate from report approval. No request is sent. The latest version is stored in claim state and included in JSON exports, including during drafting. Audit entries record changes. This local demo has no identity verification or prior-version recovery.
+
+**Draft with AI** uses the server key to request only the introductory paragraph from GPT-4.1 mini. It receives accepted descriptions, units, difference types and adjustment directions. No tools or separate price fields are supplied. The input limit is 24,000 serialized characters with a 25-second HTTP timeout and no automatic retries. A failed request leaves the local template available. Verify generated wording against the estimates before approval. Tests simulate AI responses and check credits, rejected findings, evidence mismatches, stale edits and locked downloads. Live writing quality remains unmeasured.
+
 ### Check source evidence
 
 Run sample 11, open a finding and click **Check evidence**. The local check identifies the same shingle code under different units and cites both estimates. Sample 18 highlights conflicting descriptions. Each citation identifies the PDF, page and extracted text line. Click the PDF link to download the original.
