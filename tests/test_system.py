@@ -125,4 +125,46 @@ class ScopeTests(unittest.TestCase):
             self.assertEqual(check().json()['scope_review']['checks'], [])
             self.assertEqual(self.client.get(url).json()['result'], original)
 
+
+class ExplanationTests(unittest.TestCase):
+    setUp = ApiTests.setUp
+    tearDown = ApiTests.tearDown
+
+    def test_quantity_and_rate(self):
+        import json
+        from unittest.mock import patch
+        cid = self.client.post('/api/samples/4').json()['id']
+        url = '/api/claims/' + cid
+        original = self.client.post(url + '/run').json()['result']
+        endpoint = url + '/findings/F001/explain'
+        parts = [
+            dict(driver='quantity', explanation='The contractor lists more shingles. Check roof measurements.'),
+            dict(driver='pricing', explanation='The contractor uses a higher unit rate. Compare included labor.'),
+        ]
+        with patch.dict(service.os.environ, OPENAI_API_KEY='test'), patch('backend.semantic.request_structured') as model:
+            model.return_value = json.dumps(dict(parts=parts))
+            state = self.client.post(endpoint).json()
+            # 10 x 100 vs 12 x 110: two extra squares plus 10 more per new square.
+            saved = state['explanations']['F001']
+            self.assertEqual([p['cents'] for p in saved['parts']], [20000,12000])
+            self.assertEqual(saved['delta_cents'],32000)
+            self.assertEqual(state['result'], original)
+            payload = json.dumps(model.call_args.args[0])
+            for private in ('evidence','decision','rate','amount_cents','sha256'):
+                self.assertNotIn(private, payload)
+            for bad in (parts[:1], parts*2, parts+[dict(driver='scope',explanation='Extra')],
+                        [parts[0],dict(driver='pricing',explanation='Pay $900')]):
+                model.return_value = json.dumps(dict(parts=bad))
+                self.assertEqual(self.client.post(endpoint).status_code,502)
+            self.assertEqual(self.client.get(url).json()['explanations']['F001'], saved)
+
+    def test_no_key_or_no_difference(self):
+        from unittest.mock import patch
+        with patch.dict(service.os.environ, OPENAI_API_KEY=''), patch('backend.semantic.request_structured') as model:
+            for case, status in [(1,422),(4,503)]:
+                url = '/api/claims/' + self.client.post(f'/api/samples/{case}').json()['id']
+                self.client.post(url + '/run')
+                self.assertEqual(self.client.post(url + '/findings/F001/explain').status_code,status)
+            model.assert_not_called()
+
 if __name__=='__main__': unittest.main()

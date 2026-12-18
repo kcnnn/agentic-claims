@@ -21,7 +21,7 @@ function App(){
  const flagged=result?.findings.filter(f=>f.review_required)||[];
  const outstanding=result?.findings.filter(f=>f.decision?.decision==='needs_review'||(f.review_required&&!f.decision))||[];
  const visible=result?.findings.filter(f=>filter==='all'||(filter==='flagged'&&f.review_required)||(filter==='open'&&(f.decision?.decision==='needs_review'||(f.review_required&&!f.decision))))||[];
- function openFinding(f){setNote(f.decision?.note||'');setChoice(f.decision?.decision||'accepted');setDialog({type:'finding',finding:f})}
+ function openFinding(f){setError('');setNote(f.decision?.note||'');setChoice(f.decision?.decision||'accepted');setDialog({type:'finding',finding:f})}
  async function submitReview(e){e.preventDefault();await action(async()=>{update(await post('/claims/'+selected+'/findings/'+dialog.finding.id+'/review',{decision:choice,reviewer,note}));setDialog(null)})}
  async function approve(e){e.preventDefault();await action(async()=>{update(await post('/claims/'+selected+'/approve',{reviewer,note}));setDialog(null)})}
  return <div className="shell">
@@ -58,10 +58,29 @@ function App(){
  {dialog&&<div className="overlay" onClick={()=>!busy&&setDialog(null)}><div className="modal" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}><button className="close" onClick={()=>!busy&&setDialog(null)}>×</button>
  {dialog.type==='sample'&&<><h2>Load a synthetic claim</h2><p>Select one of the 20 benchmark scenarios. Creates a new local claim with two PDF sources.</p><label>Scenario<select value={sampleId} onChange={e=>setSampleId(e.target.value)}>{samples.map(s=><option key={s.id} value={s.id}>{s.id}. {s.title}</option>)}</select></label><button className="primary full" onClick={loadSample} disabled={busy}>Create sample claim</button></>}
  {dialog.type==='upload'&&<form onSubmit={upload}><h2>New estimate comparison</h2><p>Upload text PDFs using the included line-item format. No OCR or arbitrary Xactimate parser. Synthetic data only.</p><label>Claim label<input name="title" required placeholder="e.g. Synthetic roof estimate"/></label><label>Carrier estimate<input name="carrier" type="file" accept="application/pdf" required/></label><label>Contractor estimate<input name="contractor" type="file" accept="application/pdf" required/></label><button className="primary full" disabled={busy}>Create claim</button></form>}
- {dialog.type==='finding'&&<form onSubmit={submitReview}><h2>Finding {dialog.finding.id}</h2><p>{dialog.finding.key.join(' · ')} · {dialog.finding.method}</p><div className="evidence">{['left','right'].map((side,i)=><div key={side}><h3>{i?'Contractor':'Carrier'}</h3>{dialog.finding[side].length?dialog.finding[side].map(r=><div className="source-line" key={r.id}><b>{r.description}</b><small>{r.quantity} {r.unit} × ${r.rate} = {money(r.amount_cents)}</small><small>{r.evidence.file} · page {r.evidence.page} · line {r.evidence.line}</small><code>{r.evidence.raw}</code></div>):<p>No corresponding line.</p>}</div>)}</div><p><b>Attribution:</b> quantity {money(dialog.finding.quantity_cents)}, pricing {money(dialog.finding.price_cents)}, scope {money(dialog.finding.scope_cents)}.</p><label>Reviewer<input value={reviewer} onChange={e=>setReviewer(e.target.value)} required disabled={claim.status==='approved'}/></label><label>Decision<select value={choice} onChange={e=>setChoice(e.target.value)} disabled={claim.status==='approved'}><option value="accepted">Accept finding</option><option value="rejected">Reject finding (document reason)</option><option value="needs_review">Escalate for review</option></select></label><label>Review note<textarea value={note} required={choice!=='accepted'} onChange={e=>setNote(e.target.value)} disabled={claim.status==='approved'}/></label>{claim.status==='review'&&<button className="primary full" disabled={busy}>Save review</button>}</form>}
+ {dialog.type==='finding'&&<form onSubmit={submitReview}><h2>Finding {dialog.finding.id}</h2><p>{dialog.finding.key.join(' · ')} · {dialog.finding.method}</p><div className="evidence">{['left','right'].map((side,i)=><div key={side}><h3>{i?'Contractor':'Carrier'}</h3>{dialog.finding[side].length?dialog.finding[side].map(r=><div className="source-line" key={r.id}><b>{r.description}</b><small>{r.quantity} {r.unit} × ${r.rate} = {money(r.amount_cents)}</small><small>{r.evidence.file} · page {r.evidence.page} · line {r.evidence.line}</small><code>{r.evidence.raw}</code></div>):<p>No corresponding line.</p>}</div>)}</div><Explanation claim={claim} f={dialog.finding} busy={busy} onExplain={()=>action(async()=>update(await post('/claims/'+selected+'/findings/'+dialog.finding.id+'/explain')))}/>{error&&<div role="alert" className="error">{error}</div>}<label>Reviewer<input value={reviewer} onChange={e=>setReviewer(e.target.value)} required disabled={claim.status==='approved'}/></label><label>Decision<select value={choice} onChange={e=>setChoice(e.target.value)} disabled={claim.status==='approved'}><option value="accepted">Accept finding</option><option value="rejected">Reject finding (document reason)</option><option value="needs_review">Escalate for review</option></select></label><label>Review note<textarea value={note} required={choice!=='accepted'} onChange={e=>setNote(e.target.value)} disabled={claim.status==='approved'}/></label>{claim.status==='review'&&<button className="primary full" disabled={busy}>Save review</button>}</form>}
  {dialog.type==='approve'&&<form onSubmit={approve}><h2>Approve reconciliation report</h2><p>This records a review decision. Original amounts remain unchanged, including findings rejected with notes. It does not authorize payment.</p><label>Reviewer<input required value={reviewer} onChange={e=>setReviewer(e.target.value)}/></label><label>Approval note<textarea value={note} onChange={e=>setNote(e.target.value)}/></label><button className="primary full" disabled={busy}>Confirm approval</button></form>}
  {error&&<p className="error">{error}</p>}</div></div>}
  </div>}
+function Explanation({claim,f,busy,onExplain}){
+ const saved=claim.explanations?.[f.id]
+ if(!f.kinds.length) return null
+ return <section className="ai-review">
+   <b>Contractor minus carrier · {money(f.delta_cents)}</b>
+   {f.kinds.includes('quantity') && <p>Carrier quantity {f.quantity_left} {f.key[1]} → contractor quantity {f.quantity_right} {f.key[1]}. The quantity change accounts for {money(f.quantity_cents)} at the carrier rate.</p>}
+   {f.kinds.includes('pricing') && <p>The difference in effective unit prices accounts for {money(f.price_cents)} at the contractor quantity, including rounding.</p>}
+   {f.kinds.includes('scope') && <p>Only the {f.left.length?'carrier':'contractor'} estimate has a matching line. This accounts for {money(f.scope_cents)}.</p>}
+   {saved && <>
+     <p>AI explanation · {saved.model} · Verify against the rows above.</p>
+     {saved.parts.map(p=><article key={p.driver}><b>{p.driver}{p.cents!=null?' · '+money(p.cents):''}</b><p>{p.explanation}</p></article>)}
+   </>}
+   {claim.status==='review' && <>
+     <p>Send descriptions, unit, difference types and comparison directions to OpenAI. Synthetic data only. API charges may apply.</p>
+     <button type="button" className="secondary" disabled={busy} onClick={onExplain}>{saved?'Refresh explanation':'Explain difference'}</button>
+   </>}
+ </section>
+}
+
 function ScopeReview({claim,busy,onRun}){
  const review=claim.scope_review
  const findings=claim.result.findings

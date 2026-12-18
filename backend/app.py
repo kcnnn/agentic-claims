@@ -1,5 +1,5 @@
 import httpx
-from . import semantic, scope
+from . import semantic, scope, explanation
 from pathlib import Path
 from contextlib import closing
 from datetime import datetime, timezone
@@ -108,6 +108,34 @@ def review(cid,fid,body:Decision):
 class Approve(BaseModel):
     reviewer:str=Field(min_length=1,max_length=80)
     note:str=Field(default='',max_length=2000)
+@app.post('/api/claims/{cid}/findings/{fid}/explain')
+def explain_finding(cid, fid):
+    claim = load(cid)[0]
+    if claim['status'] != 'review':
+        raise HTTPException(409, 'Claim must be open for review.')
+    finding = next((f for f in claim['result']['findings'] if f['id'] == fid), None)
+    if not finding:
+        raise HTTPException(404, 'Finding not found.')
+    if not finding['kinds']:
+        raise HTTPException(422, 'No flagged differences to explain.')
+    data = explanation.inputs(finding)
+    if len(json.dumps(data)) > 24000:
+        raise HTTPException(422, 'Finding exceeds the AI input limit.')
+    if not os.getenv('OPENAI_API_KEY'):
+        raise HTTPException(503, 'Set OPENAI_API_KEY on the server to enable explanations.')
+    try:
+        narrative = explanation.explain(finding, data)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
+        raise HTTPException(502, 'Explanation failed. Previous results are unchanged.')
+    with LOCK:
+        current = load(cid)[0]
+        if current['status'] != 'review':
+            raise HTTPException(409, 'Review has closed.')
+        current.setdefault('explanations', {})[fid] = dict(model=semantic.MODEL, at=now(), **narrative)
+        event(current, 'AI explanation', f'{semantic.MODEL} explained {fid}')
+        save(current)
+        return current
+
 @app.post('/api/claims/{cid}/suggest')
 def suggest(cid):
     s = load(cid)[0]

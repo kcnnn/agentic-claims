@@ -73,6 +73,14 @@ For semantic matching, an explicit request to `POST /api/claims/{id}/suggest` in
 
 The latest validated suggestions and explanations persist in claim state with model, timestamp and candidate count. The audit log records successful runs. Verify each suggestion against the source PDFs. Suggestions never change calculations, findings or decisions. The automated tests simulate provider responses. The 20-case benchmark measures only deterministic work. Evaluate live suggestions separately by tracking correct pairs, false positives and missed matches against independent labels.
 
+### Explain a difference
+
+Run sample 4 and open **Review**. The calculated breakdown works offline. Ten squares at $100 versus twelve at $110 yields a $320 increase, with $200 attributed to quantity and $120 to pricing.
+
+With the server key configured, click **Explain difference** to request a short explanation and verification guidance per flag. This calls `POST /api/claims/{cid}/findings/{fid}/explain` during review. GPT-4.1 mini receives item descriptions, unit, flags, scope and relative quantity and unit price directions. It has no tools. The request omits separate price, quantity, decision and PDF fields. Descriptions may contain sensitive text, so use synthetic data only.
+
+The server checks driver coverage, length and duplicate entries, rejects digits and common currency symbols in generated text, and attaches amounts from the engine. Verify the wording against the source rows because a valid response can still misinterpret them. Each successful call updates `explanations[fid]` and appends an audit event. Errors preserve prior explanations. The input limit is 24,000 serialized characters with a 25-second HTTP timeout and no automatic retries. Tests simulate the provider and check attribution and rejection behavior. Evaluate live explanations separately for factual accuracy and usefulness.
+
 ### Optional AI roofing scope review
 
 With the same server key, run sample 5 and choose **Check roofing scope**. This separate action calls `POST /api/claims/{id}/scope` during review. The carrier lists shingles and the contractor lists shingles and drip edge. A useful check is whether edge metal is included elsewhere on the carrier side. The model may abstain.
