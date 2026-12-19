@@ -73,6 +73,16 @@ For semantic matching, an explicit request to `POST /api/claims/{id}/suggest` in
 
 The latest validated suggestions and explanations persist in claim state with model, timestamp and candidate count. The audit log records successful runs. Verify each suggestion against the source PDFs. Suggestions never change calculations, findings or decisions. The automated tests simulate provider responses. The 20-case benchmark measures only deterministic work. Evaluate live suggestions separately by tracking correct pairs, false positives and missed matches against independent labels.
 
+### Workflow supervisor
+
+Load sample 20 and select **Run supervisor locally**. The supervisor runs the comparison if needed, screens for matching and scope candidates, then rechecks all findings against the PDFs in one pass. Inspect each referral, record a decision and approve the report. **Continue to local draft** prepares a supplement only for a positive accepted balance. Edit and approve it separately. No worker can approve either document.
+
+**Run supervisor with AI** or **Continue with AI** additionally requests applicable matching, scope and per-finding explanations. With a configured server key this sends the inputs described below to OpenAI. Each click allows up to eight sequential requests with potential charges. Evidence questions and AI supplement wording have separate opt-in controls. Local mode never calls a model.
+
+The API is `POST /api/claims/{cid}/supervise` with optional `?ai=true`. It checkpoints jobs, attempts, screening counts and referrals under `supervisor` in SQLite. Completed outputs are reused. Failed checks route to manual review and independent tasks continue. Retry explicitly with **Continue with AI**. Less frequently attempted jobs run first. Unverified sources pause supervisor AI calls. New referral reasons require another review even when a prior decision exists.
+
+Run a single server process. Work runs during the request. After interruption, reopen the claim and resume locally or with AI. A request interrupted before its output was saved may incur another charge on retry. There is no background queue or automatic recovery. Tests check referral IDs, review gates, retry isolation and the final draft amount using synthetic estimates and simulated model responses.
+
 ### Draft a supplement request
 
 In sample 20, accept the three flagged differences and approve the report. **Draft locally** creates a letter from the accepted increases and credits. The $90 and $155 increases less the $80 credit produce a $165 request. Rejected and zero-dollar findings are omitted. A positive accepted balance is required. The server reruns the comparison on the stored PDFs and blocks drafting on a mismatch.

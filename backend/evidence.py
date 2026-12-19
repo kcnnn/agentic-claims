@@ -3,16 +3,24 @@ from pydantic import BaseModel, ConfigDict
 from . import engine, semantic
 
 
-def assess(finding, carrier, contractor, files):
+def unverified():
     failed = dict(status='unverified', citations=[], notes=[
         'Could not reproduce the finding from the original PDFs. Inspect both documents before relying on it.'])
+    return failed
+
+
+def assess(finding, carrier, contractor, files):
     try:
         result = engine.run(carrier, contractor, *files)
     except ValueError:
-        return failed
+        return unverified()
+    return compare(finding, result)
+
+
+def compare(finding, result):
     fresh = next((f for f in result['findings'] if f['id'] == finding['id']), None)
     if fresh != dict(finding, decision=None):
-        return failed
+        return unverified()
 
     citations = []
     def cite(row, related=False):

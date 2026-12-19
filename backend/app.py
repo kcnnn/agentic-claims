@@ -1,5 +1,5 @@
 import httpx
-from . import semantic, scope, explanation, evidence, supplement
+from . import semantic, scope, explanation, evidence, supplement, supervisor
 from pathlib import Path
 from contextlib import closing
 from datetime import datetime, timezone
@@ -27,6 +27,9 @@ def connect():
     return conn
 
 def save(state,a=None,b=None):
+    if state.get('supervisor', {}).get('phase') == 'review' and state['status']=='review':
+        supervisor.route(state)
+        state['supervisor']['remaining'] = len(list(supervisor.plan(state)))
     with closing(connect()) as c,c:
         if a is not None: c.execute('INSERT INTO claims VALUES (?,?,?,?)',(state['id'],json.dumps(state),a,b))
         else: c.execute('UPDATE claims SET state=? WHERE id=?',(json.dumps(state),state['id']))
@@ -103,6 +106,9 @@ def review(cid,fid,body:Decision):
         if not f: raise HTTPException(404,'Finding not found')
         if not body.reviewer.strip() or (body.decision!='accepted' and not body.note.strip()): raise HTTPException(400,'Reviewer and exception note required.')
         f['decision']=dict(**body.model_dump(),at=now())
+        if 'supervisor' in s:
+            flow = s['supervisor']
+            flow.setdefault('acknowledged', {})[fid] = flow['queue'].get(fid, [])
         event(s,'Finding reviewed',f"{fid}: {body.decision} by {body.reviewer}"); save(s); return s
 
 class Approve(BaseModel):
@@ -231,9 +237,16 @@ def approve(cid,body:Approve):
         s,_,_=load(cid)
         if s['status']!='review' or not s['result']['verification']['passed']: raise HTTPException(409,'Verification and open review required.')
         if not body.reviewer.strip(): raise HTTPException(400,'Reviewer required.')
+        flow = s.get('supervisor')
+        if cid in SUPERVISING or (flow and flow['phase'] != 'review'):
+            raise HTTPException(409,'Finish or resume supervision first.')
+        if flow and (flow.get('recheck') or any(f['id'] in flow['queue'] and not f['decision'] for f in s['result']['findings'])):
+            raise HTTPException(409,'Review all supervisor referrals first.')
         if any(f['review_required'] and (not f['decision'] or f['decision']['decision']=='needs_review') for f in s['result']['findings']): raise HTTPException(409,'Resolve every flagged finding first.')
         if any(f['decision'] and f['decision']['decision']=='needs_review' for f in s['result']['findings']): raise HTTPException(409,'Open exception remains.')
         s['status']='approved'; s['approval']=dict(**body.model_dump(),at=now())
+        if flow:
+            flow['phase'] = 'approved'
         event(s,'Report approved',f'{body.reviewer}: {body.note}'); save(s); return s
 
 @app.post('/api/claims/{cid}/supplement')
@@ -260,6 +273,8 @@ def draft_supplement(cid, ai: bool = False):
             raise HTTPException(409, 'Report changed. Reload before drafting.')
         source = semantic.MODEL if ai else 'Local template'
         current['supplement'] = dict(**draft, version=1, source=source, status='draft', at=now())
+        if 'supervisor' in current:
+            current['supervisor']['phase'] = 'draft'
         event(current, 'Supplement drafted', source)
         save(current)
         return current
@@ -294,6 +309,8 @@ def approve_supplement(cid, approval: supplement.Approval):
         state = load(cid)[0]
         draft = open_draft(state, approval.version)
         draft.update(status='approved', reviewer=reviewer, approved_at=now())
+        if 'supervisor' in state:
+            state['supervisor']['phase'] = 'complete'
         event(state, 'Supplement approved', f"Version {approval.version} by {reviewer}")
         save(state)
         return state
@@ -307,6 +324,103 @@ def download_supplement(cid):
     letter = '\n\n'.join(draft[k] for k in ('heading','body','schedule','closing'))
     return Response(letter+'\n', media_type='text/plain',
                     headers={'Content-Disposition':f'attachment; filename="{cid}-supplement.txt"'})
+
+# Single-process ownership. Persistent jobs allow explicit resume after a restart.
+SUPERVISING = set()
+
+
+@app.post('/api/claims/{cid}/supervise')
+def supervise(cid, ai: bool = False):
+    with LOCK:
+        if cid in SUPERVISING:
+            raise HTTPException(409, 'Supervisor already running.')
+        state = load(cid)[0]
+        if ai and not os.getenv('OPENAI_API_KEY'):
+            raise HTTPException(503, 'Configure OPENAI_API_KEY or run locally.')
+        SUPERVISING.add(cid)
+    try:
+        if state['status'] in ('ready','running','failed'):
+            state = execute(cid)
+            if state['status'] != 'review':
+                return state
+        if state['status'] == 'approved':
+            if state.get('supplement'):
+                return state
+            net = sum(f['delta_cents'] for f in state['result']['findings']
+                      if (f['decision'] or {}).get('decision') == 'accepted')
+            if net <= 0:
+                return state
+            return draft_supplement(cid, ai)
+
+        with LOCK:
+            state, a, b = load(cid)
+            flow = state.setdefault('supervisor', dict(jobs={}, queue={}))
+            flow['phase'] = 'screening'
+            event(state, 'Supervisor started', 'AI enabled' if ai else 'Local checks only')
+            save(state)
+        try:
+            reviews, screening = supervisor.screen(state, a, b)
+        except ValueError:
+            reviews = {f['id']:evidence.unverified() for f in state['result']['findings']}
+            screening = dict(pairs=0, sections=0)
+        with LOCK:
+            state = load(cid)[0]
+            flow = state['supervisor']
+            flow['screening'] = screening
+            existing = state.setdefault('evidence_reviews', {})
+            for fid, review in reviews.items():
+                if not all(existing.get(fid,{}).get(k)==v for k,v in review.items()):
+                    existing[fid] = dict(at=now(), **review)
+            unsafe = any(r['status']=='unverified' for r in reviews.values())
+            jobs = flow['jobs']
+            pending = dict(supervisor.plan(state))
+            for key in list(jobs):
+                if key not in pending:
+                    jobs[key]['status'] = 'complete'
+                elif jobs[key]['status']=='running':
+                    jobs[key]['status'] = 'interrupted'
+            flow['phase'] = 'analysis'
+            supervisor.route(state)
+            save(state)
+
+        # Only explicit AI requests can spend a batch. No automatic retries.
+        batch = sorted(pending, key=lambda name: jobs.get(name, {}).get('attempts', 0))
+        for name in (batch[:8] if ai and not unsafe else []):
+            ids = pending[name]
+            with LOCK:
+                state = load(cid)[0]
+                jobs = state['supervisor']['jobs']
+                attempts = jobs.get(name, {}).get('attempts',0)+1
+                jobs[name] = dict(status='running', findings=ids, attempts=attempts)
+                save(state)
+            try:
+                if name == 'matching':
+                    suggest(cid)
+                elif name == 'scope':
+                    review_scope(cid)
+                else:
+                    explain_finding(cid, ids[0])
+                status = 'complete'
+            except HTTPException:
+                status = 'failed'
+            with LOCK:
+                state = load(cid)[0]
+                state['supervisor']['jobs'][name]['status'] = status
+                event(state, 'Supervisor task', f'{name} · {status}')
+                supervisor.route(state)
+                save(state)
+        with LOCK:
+            state = load(cid)[0]
+            flow = state['supervisor']
+            supervisor.route(state)
+            flow.update(phase='review', unsafe=unsafe, at=now())
+            event(state, 'Supervisor paused', f"{len(flow['queue'])} findings routed to review")
+            save(state)
+            return state
+    finally:
+        with LOCK:
+            SUPERVISING.discard(cid)
+
 
 @app.get('/api/claims/{cid}/report')
 def report(cid):

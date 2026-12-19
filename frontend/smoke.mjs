@@ -15,14 +15,14 @@ const button=text=>[...document.querySelectorAll('button')].find(x=>x.textConten
 const click=async text=>(await wait(()=>button(text),text)).click();
 await click('Load sample');
 await click('Create sample claim');
-await click('Run comparison');
+await click('Run supervisor locally');
 await wait(()=>document.body.textContent.includes('$165.00'),'net delta');
 await wait(()=>button('Check roofing scope'),'scope review available');
 for(let i=0;i<3;i++){await click('Review →');await wait(()=>button('Explain difference'),'explanation available');await click('Check evidence');await wait(()=>button('Suggest verification question'),'source citations');await click('Save review');await wait(()=>!document.querySelector('.overlay'),'review saved')}
 await click('Approve report');
 await click('Confirm approval');
 await wait(()=>document.querySelector('.claim-header .badge.approved'),'report approval');
-await click('Draft locally');
+await click('Continue to local draft');
 await wait(()=>document.body.textContent.includes('Net adjustment requested · $165.00'),'supplement total');
 function typeIn(selector,value){
  const field=document.querySelector(selector)

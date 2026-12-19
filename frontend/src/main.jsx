@@ -18,9 +18,10 @@ function App(){
  async function loadSample(){await action(async()=>{const c=await post('/samples/'+sampleId);update(c);open(c);setDialog(null)})}
  async function upload(e){e.preventDefault();let body=new FormData(e.currentTarget);await action(async()=>{const c=await api('/claims',{method:'POST',body});update(c);open(c);setDialog(null)})}
  async function runClaim(){await action(async()=>update(await post('/claims/'+selected+'/run')))}
- const flagged=result?.findings.filter(f=>f.review_required)||[];
- const outstanding=result?.findings.filter(f=>f.decision?.decision==='needs_review'||(f.review_required&&!f.decision))||[];
- const visible=result?.findings.filter(f=>filter==='all'||(filter==='flagged'&&f.review_required)||(filter==='open'&&(f.decision?.decision==='needs_review'||(f.review_required&&!f.decision))))||[];
+ const requiresReview=f=>f.review_required||!!claim.supervisor?.queue[f.id]
+ const flagged=result?.findings.filter(requiresReview)||[];
+ const outstanding=result?.findings.filter(f=>claim.supervisor?.recheck?.includes(f.id)||f.decision?.decision==='needs_review'||(requiresReview(f)&&!f.decision))||[];
+ const visible=result?.findings.filter(f=>filter==='all'||(filter==='flagged'&&requiresReview(f))||(filter==='open'&&(claim.supervisor?.recheck?.includes(f.id)||f.decision?.decision==='needs_review'||(requiresReview(f)&&!f.decision))))||[];
  function openFinding(f){setError('');setNote(f.decision?.note||'');setChoice(f.decision?.decision||'accepted');setDialog({type:'finding',finding:f})}
  async function submitReview(e){e.preventDefault();await action(async()=>{update(await post('/claims/'+selected+'/findings/'+dialog.finding.id+'/review',{decision:choice,reviewer,note}));setDialog(null)})}
  async function approve(e){e.preventDefault();await action(async()=>{update(await post('/claims/'+selected+'/approve',{reviewer,note}));setDialog(null)})}
@@ -41,13 +42,14 @@ function App(){
  <div className="sources">{claim.files.map((f,i)=><a key={i} href={'/api/claims/'+selected+'/source/'+(i?'contractor':'carrier')}><span className="file-icon">PDF</span><div><small>{i?'CONTRACTOR ESTIMATE':'CARRIER ESTIMATE'}</small><b>{f}</b></div><span>↗</span></a>)}</div>
  {claim.error&&<div className="error">{claim.error}</div>}
  <div className="tasks">{claim.tasks.map((t,i)=><div className={'task '+t.status} key={t.id}><span className="task-number">{t.status==='complete'?'✓':i+1}</span><div><b>{t.name}</b><small>{statusLabel[t.status]||t.status}{t.elapsed_ms!=null?' · '+t.elapsed_ms+' ms':''}</small></div></div>)}</div>
+ {claim && <Supervisor claim={claim} busy={busy} onReview={openFinding} onRun={ai=>action(async()=>update(await post('/claims/'+selected+'/supervise?ai='+ai)))}/>}
  {result&&<><div className="summary"><Metric label="Carrier subtotal" value={money(totals.carrier_cents)}/><Metric label="Contractor subtotal" value={money(totals.contractor_cents)}/><Metric label="Net difference" value={money(totals.delta_cents)} detail="Contractor minus carrier" accent/></div>
  {claim.status==="approved" && <Supplement key={claim.id+"-"+claim.supplement?.version} claim={claim} busy={busy} submit={(path,data)=>action(async()=>update(await post("/claims/"+selected+"/supplement"+path,data)))}/>}
  {result && <ScopeReview claim={claim} busy={busy} onRun={()=>action(async()=>update(await post("/claims/"+selected+"/scope")))}/>}
  {result && <Suggestions claim={claim} busy={busy} onSuggest={()=>action(async()=>update(await post("/claims/"+selected+"/suggest")))}/>}
  <div className="tabs">{['findings','verification','audit'].map(t=><button key={t} className={t===tab?'current':''} onClick={()=>setTab(t)}>{t==='findings'?'Findings ('+result.findings.length+')':t==='verification'?'Verification':'Audit trail'}</button>)}</div>
  {tab==='findings'&&<><div className="section-bar"><div><b>{flagged.length} flagged · {outstanding.length} open</b><small>Quantity {money(totals.quantity_cents)} · Pricing {money(totals.pricing_cents)} · Scope {money(totals.scope_cents)}</small></div><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">All findings</option><option value="flagged">Flagged</option><option value="open">Open review</option></select></div>
- <div className="table-wrap"><table><thead><tr><th>Line item / evidence</th><th>Carrier</th><th>Contractor</th><th>Difference</th><th>Review</th></tr></thead><tbody>{visible.map(f=><tr key={f.id}><td><b>{(f.left[0]||f.right[0]).description}</b><small>{f.key[0]} · {f.key[1]} · {f.method}</small><div className="tags">{f.kinds.map(k=><span key={k}>{k}</span>)}</div></td><td>{money(f.left_cents)}</td><td>{money(f.right_cents)}</td><td className={f.delta_cents?'delta':''}>{money(f.delta_cents)}</td><td><button className="link" onClick={()=>openFinding(f)}>{f.decision?.decision|| (f.review_required?'Review':'Inspect')} →</button></td></tr>)}</tbody></table>{!visible.length&&<p className="empty small">No findings in this view.</p>}</div>
+ <div className="table-wrap"><table><thead><tr><th>Line item / evidence</th><th>Carrier</th><th>Contractor</th><th>Difference</th><th>Review</th></tr></thead><tbody>{visible.map(f=><tr key={f.id}><td><b>{(f.left[0]||f.right[0]).description}</b><small>{f.key[0]} · {f.key[1]} · {f.method}</small><div className="tags">{f.kinds.map(k=><span key={k}>{k}</span>)}</div></td><td>{money(f.left_cents)}</td><td>{money(f.right_cents)}</td><td className={f.delta_cents?'delta':''}>{money(f.delta_cents)}</td><td><button className="link" onClick={()=>openFinding(f)}>{f.decision?.decision|| (requiresReview(f)?'Review':'Inspect')} →</button></td></tr>)}</tbody></table>{!visible.length&&<p className="empty small">No findings in this view.</p>}</div>
  <div className="review-footer"><div><b>{claim.status==='approved'?'Report approved':outstanding.length?'Review outstanding findings':'Ready for report approval'}</b><small>Approval confirms this report only, not coverage or payment.</small></div>{claim.status==='review'&&<button className="primary" disabled={outstanding.length>0||busy} onClick={()=>{setNote('');setDialog({type:'approve'})}}>Approve report</button>}</div></>}
  {tab==='verification'&&<div className="checks">{Object.entries(result.verification.checks).map(([k,v])=><div key={k}><span className={v?'pass':'fail'}>{v?'✓':'×'}</span>{k}</div>)}<p>Mechanical verification does not establish appropriate scope, pricing or coverage.</p></div>}
  {tab==='audit'&&<div className="checks">{claim.audit.map((e,i)=><div className="audit" key={i}><small>{new Date(e.at).toLocaleString()}</small><b>{e.action}</b><span>{e.detail}</span></div>)}</div>}</>}
@@ -63,6 +65,33 @@ function App(){
  {dialog.type==='approve'&&<form onSubmit={approve}><h2>Approve reconciliation report</h2><p>This records a review decision. Original amounts remain unchanged, including findings rejected with notes. It does not authorize payment.</p><label>Reviewer<input required value={reviewer} onChange={e=>setReviewer(e.target.value)}/></label><label>Approval note<textarea value={note} onChange={e=>setNote(e.target.value)}/></label><button className="primary full" disabled={busy}>Confirm approval</button></form>}
  {error&&<p className="error">{error}</p>}</div></div>}
  </div>}
+function Supervisor({claim,busy,onRun,onReview}){
+ const flow=claim.supervisor
+ const approved=claim.status==='approved'
+ const referrals=claim.result?.findings.filter(f=>flow?.queue[f.id] && (flow.recheck?.includes(f.id)||!f.decision||f.decision.decision==='needs_review'))||[]
+ const net=claim.result?.findings.reduce((n,f)=>n+(f.decision?.decision==='accepted'?f.delta_cents:0),0)
+ if(approved && !flow) return null
+ return <section className="ai-review">
+   <b>Workflow supervisor</b>
+   {flow?.screening && <>
+     <p>{flow.screening.pairs??'Over 40'} candidate pairs · {flow.screening.sections} roofing sections · {referrals.length} open referrals</p>
+     {Object.entries(flow.jobs).map(([name,j])=><div key={name}>{name} · {j.status} · attempts {j.attempts}</div>)}
+     {referrals.map(f=><div key={f.id}><button className="link" disabled={busy} onClick={()=>onReview(f)}>Inspect {f.id}</button> · {flow.queue[f.id].join(' · ')}</div>)}
+   </>}
+   {approved ? <>
+     <p>{claim.supplement?claim.supplement.status==='approved'?'Supplement approved':'Waiting for supplement approval':net>0?'Report approved. Continue to prepare the supplement.':'No positive accepted balance. No supplement needed.'}</p>
+     {!claim.supplement && net>0 && <button disabled={busy} className="secondary" onClick={()=>onRun(false)}>Continue to local draft</button>}
+   </>:<>
+     <p>Compare estimates, screen for matching and scope candidates, and recheck PDF evidence. You review findings before drafting.</p>
+     <button disabled={busy} className="secondary" onClick={()=>onRun(false)}>{flow?'Resume locally':'Run supervisor locally'}</button>
+     <p>Optional AI analysis sends item descriptions, units, codes, IDs and comparison directions to OpenAI for matching, scope checks and explanations. Up to eight calls per click. Synthetic data only. Charges may apply.</p>
+     <button disabled={busy} className="secondary" onClick={()=>onRun(true)}>{flow?'Continue with AI':'Run supervisor with AI'}</button>
+     {flow?.unsafe && <p>AI paused because source verification failed. Inspect the original PDFs.</p>}
+     {flow?.remaining>0 && <span> {flow.remaining} optional AI tasks available, including retries</span>}
+   </>}
+ </section>
+}
+
 function Supplement({claim,busy,submit}){
  const draft=claim.supplement
  const [body,setBody]=useState(draft?.body||'')
