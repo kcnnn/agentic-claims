@@ -28,7 +28,7 @@ On Windows PowerShell use `py -m venv .venv` and `.venv\Scripts\Activate.ps1` in
 6. Open **Evaluations** and click **Run 20 cases**. This executes the actual PDF comparison engine, not a precomputed score.
 7. Try **New claim** using any matching pair of PDFs from `samples/`.
 
-Your claims, original PDF bytes, review decisions, audit events, worker status and latest evaluation results persist in `data/claims.sqlite3`. To reset the local demo, stop the server and delete that file. The interface is unauthenticated: keep it local and only use synthetic data.
+Your claims, original PDF bytes, review decisions, audit events, worker status and latest evaluation results persist in `data/claims.sqlite3`. To reset the local demo, stop the server and delete that file. Audit events are stored in an append-only, hash-chained `audit_events` table (`GET /api/claims/{id}/audit/verify` checks a claim's chain). Set `AUDIT_HMAC_KEY` outside the database to key the chain; without it the chain only detects naive edits. Saves are version-checked, so a stale writer gets 409 instead of overwriting a newer save. Databases from v0.1 are upgraded in place on first start; back up `data/claims.sqlite3` before upgrading. `GET /api/claims?summary=true` lists claims without parsing their stored state. The interface is unauthenticated: keep it local and only use synthetic data.
 
 ### For active React development
 

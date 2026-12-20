@@ -1,5 +1,5 @@
 import httpx
-from . import semantic, scope, explanation, evidence, supplement, supervisor
+from . import audit, semantic, scope, explanation, evidence, supplement, supervisor
 from pathlib import Path
 from contextlib import closing
 from datetime import datetime, timezone
@@ -19,26 +19,81 @@ DB=Path(os.getenv('CLAIMS_DB',str(ROOT/'data'/'claims.sqlite3')))
 app=FastAPI(title='Agentic Claims OS',version='0.1.0')
 LOCK=Lock()
 def now(): return datetime.now(timezone.utc).isoformat()
+SCHEMA_VERSION='2'
 def connect():
     DB.parent.mkdir(parents=True,exist_ok=True)
     conn=sqlite3.connect(DB,timeout=15)
     conn.execute('CREATE TABLE IF NOT EXISTS claims (id TEXT PRIMARY KEY, state TEXT NOT NULL, carrier BLOB NOT NULL, contractor BLOB NOT NULL)')
+    for col,ddl in (('title','TEXT'),('status','TEXT'),('created','TEXT'),('version','INTEGER NOT NULL DEFAULT 1')):
+        if col not in {r[1] for r in conn.execute('PRAGMA table_info(claims)')}: conn.execute(f'ALTER TABLE claims ADD COLUMN {col} {ddl}')
     conn.execute('CREATE TABLE IF NOT EXISTS eval_runs (id INTEGER PRIMARY KEY, result TEXT NOT NULL)')
+    conn.execute('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+    conn.execute('CREATE TABLE IF NOT EXISTS audit_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, claim_id TEXT NOT NULL, at TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL, prev TEXT NOT NULL, hash TEXT NOT NULL)')
+    conn.execute('CREATE INDEX IF NOT EXISTS audit_by_claim ON audit_events (claim_id, seq)')
+    for verb in ('UPDATE','DELETE'):
+        conn.execute(f"CREATE TRIGGER IF NOT EXISTS audit_no_{verb.lower()} BEFORE {verb} ON audit_events BEGIN SELECT RAISE(ABORT,'audit events are append-only'); END")
+    if (conn.execute("SELECT value FROM meta WHERE key='schema'").fetchone() or [None])[0]!=SCHEMA_VERSION: migrate(conn)
     return conn
 
+def migrate(conn):
+    """v1 -> v2: move the audit list out of each claim blob into audit_events and fill the summary columns. Idempotent."""
+    conn.execute('BEGIN IMMEDIATE')
+    try:
+        if (conn.execute("SELECT value FROM meta WHERE key='schema'").fetchone() or [None])[0]!=SCHEMA_VERSION:
+            for cid,blob in conn.execute('SELECT id,state FROM claims').fetchall():
+                st=json.loads(blob); legacy=st.pop('audit',None)
+                if legacy and not conn.execute('SELECT 1 FROM audit_events WHERE claim_id=?',(cid,)).fetchone():
+                    append_events(conn,cid,legacy)
+                conn.execute('UPDATE claims SET state=?,title=?,status=?,created=? WHERE id=?',(json.dumps(st),st.get('title'),st.get('status'),st.get('created'),cid))
+            conn.execute("INSERT OR REPLACE INTO meta VALUES ('schema',?)",(SCHEMA_VERSION,))
+        conn.commit()
+    except BaseException:
+        conn.rollback(); raise
+
+def append_events(conn,cid,events):
+    """Chain and insert events that have no seq yet; stamps seq on each dict."""
+    row=conn.execute('SELECT hash FROM audit_events WHERE claim_id=? ORDER BY seq DESC LIMIT 1',(cid,)).fetchone()
+    prev=row[0] if row else audit.GENESIS
+    for e in events:
+        if 'seq' in e: continue
+        h=audit.digest(prev,cid,e['at'],e['action'],e['detail'])
+        e['seq']=conn.execute('INSERT INTO audit_events (claim_id,at,action,detail,prev,hash) VALUES (?,?,?,?,?,?)',(cid,e['at'],e['action'],e['detail'],prev,h)).lastrowid
+        prev=h
+
 def save(state,a=None,b=None):
+    """Write one claim. The audit list lives in audit_events (append-only) and is stripped from the blob. A state
+    that carries a version (_v) is rejected with 409 if someone else saved the claim since it was loaded."""
     if state.get('supervisor', {}).get('phase') == 'review' and state['status']=='review':
         supervisor.route(state)
         state['supervisor']['remaining'] = len(list(supervisor.plan(state)))
-    with closing(connect()) as c,c:
-        if a is not None: c.execute('INSERT INTO claims VALUES (?,?,?,?)',(state['id'],json.dumps(state),a,b))
-        else: c.execute('UPDATE claims SET state=? WHERE id=?',(json.dumps(state),state['id']))
+    blob=json.dumps({k:v for k,v in state.items() if k not in ('audit','_v')})
+    with closing(connect()) as c:
+        try:
+            c.execute('BEGIN IMMEDIATE')
+            if a is not None:
+                version=1
+                c.execute('INSERT INTO claims (id,state,carrier,contractor,title,status,created,version) VALUES (?,?,?,?,?,?,?,?)',(state['id'],blob,a,b,state.get('title'),state.get('status'),state.get('created'),version))
+            else:
+                row=c.execute('SELECT version FROM claims WHERE id=?',(state['id'],)).fetchone()
+                if not row: raise HTTPException(404,'Claim not found')
+                if state.get('_v') is not None and state['_v']!=row[0]: raise HTTPException(409,'Claim changed since it was loaded. Reload and retry.')
+                version=row[0]+1
+                c.execute('UPDATE claims SET state=?,title=?,status=?,version=? WHERE id=?',(blob,state.get('title'),state.get('status'),version,state['id']))
+            append_events(c,state['id'],state['audit'])
+            c.commit()
+        except BaseException:
+            c.rollback(); raise
+    state['_v']=version
 
 def load(cid):
     with closing(connect()) as c:
-        row=c.execute('SELECT state,carrier,contractor FROM claims WHERE id=?',(cid,)).fetchone()
+        c.execute('BEGIN')
+        row=c.execute('SELECT state,carrier,contractor,version FROM claims WHERE id=?',(cid,)).fetchone()
+        events=c.execute('SELECT seq,at,action,detail FROM audit_events WHERE claim_id=? ORDER BY seq',(cid,)).fetchall()
+        c.rollback()
     if not row: raise HTTPException(404,'Claim not found')
-    return json.loads(row[0]),row[1],row[2]
+    state=json.loads(row[0]); state['audit']=[dict(seq=q,at=t,action=a,detail=d) for q,t,a,d in events]; state['_v']=row[3]
+    return state,row[1],row[2]
 
 def event(s,action,detail): s['audit'].append(dict(at=now(),action=action,detail=detail))
 def create(title,a,b,an,bn):
@@ -48,9 +103,27 @@ def create(title,a,b,an,bn):
     event(s,'Created','Two source documents saved locally'); save(s,a,b); return s
 
 @app.get('/api/claims')
-def list_claims():
-    with closing(connect()) as c: rows=c.execute('SELECT state FROM claims ORDER BY rowid DESC').fetchall()
-    return [json.loads(r[0]) for r in rows]
+def list_claims(summary:bool=False):
+    with closing(connect()) as c:
+        if summary:
+            # Reads columns only: never parses a claim blob, so cost does not grow with claim size.
+            return [dict(id=i,title=t,status=st,created=cr,version=v) for i,t,st,cr,v in c.execute('SELECT id,title,status,created,version FROM claims ORDER BY rowid DESC')]
+        c.execute('BEGIN')
+        rows=c.execute('SELECT state,version FROM claims ORDER BY rowid DESC').fetchall()
+        events={}
+        for seq,cid,at,action,detail in c.execute('SELECT seq,claim_id,at,action,detail FROM audit_events ORDER BY seq'): events.setdefault(cid,[]).append(dict(seq=seq,at=at,action=action,detail=detail))
+        c.rollback()
+    out=[]
+    for blob,version in rows:
+        st=json.loads(blob); st['audit']=events.get(st['id'],[]); st['_v']=version; out.append(st)
+    return out
+@app.get('/api/claims/{cid}/audit/verify')
+def verify_audit(cid):
+    load(cid)
+    with closing(connect()) as c:
+        rows=c.execute('SELECT seq,at,action,detail,prev,hash FROM audit_events WHERE claim_id=? ORDER BY seq',(cid,)).fetchall()
+    ok,broken,head=audit.verify(cid,rows)
+    return dict(ok=ok,events=len(rows),broken_at=broken,head=head,keyed=bool(os.getenv('AUDIT_HMAC_KEY')))
 @app.get('/api/claims/{cid}')
 def get_claim(cid): return load(cid)[0]
 @app.get('/api/samples')
