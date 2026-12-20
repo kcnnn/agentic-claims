@@ -1,11 +1,12 @@
 """Plan local checks and route evidence to human reviewers. No model permissions."""
-from . import engine, evidence, semantic, scope
+from . import crosscheck, engine, evidence, semantic, scope
 
 
 def screen(claim, a, b):
     findings = claim['result']['findings']
     fresh = engine.run(a, b, *claim['files'])
-    reviews = {f['id']: evidence.compare(f, fresh) for f in findings}
+    cross = crosscheck.check(fresh, a, b)
+    reviews = {f['id']: evidence.compare(f, fresh, cross) for f in findings}
     try:
         pairs = len(semantic.candidates(findings))
     except ValueError:

@@ -1,11 +1,13 @@
 """Reproduce a finding from preserved estimates and identify evidence limits."""
 from pydantic import BaseModel, ConfigDict
-from . import engine, semantic
+from . import crosscheck, engine, semantic
 
 
-def unverified():
+def unverified(why=None):
     failed = dict(status='unverified', citations=[], notes=[
         'Could not reproduce the finding from the original PDFs. Inspect both documents before relying on it.'])
+    if why:
+        failed['notes'].append(why)
     return failed
 
 
@@ -14,13 +16,22 @@ def assess(finding, carrier, contractor, files):
         result = engine.run(carrier, contractor, *files)
     except ValueError:
         return unverified()
-    return compare(finding, result)
+    return compare(finding, result, crosscheck.check(result, carrier, contractor))
 
 
-def compare(finding, result):
+def compare(finding, result, cross=None):
+    """Reproduce the finding, then (when cross is given) require an independent second reading to agree."""
     fresh = next((f for f in result['findings'] if f['id'] == finding['id']), None)
     if fresh != dict(finding, decision=None):
         return unverified()
+    if cross is not None:
+        ids = {r['id'] for r in fresh['left'] + fresh['right']}
+        if cross['error']:
+            return unverified('A second, independent PDF reader could not confirm the extracted rows.')
+        if cross['extra']:
+            return unverified('A second PDF reader found rows the primary parser did not extract. Compare the documents manually.')
+        if ids & cross['mismatched']:
+            return unverified('A second PDF reader read these rows differently. Compare them against the PDF.')
 
     citations = []
     def cite(row, related=False):
@@ -65,7 +76,10 @@ def compare(finding, result):
             notes.append('The same code has differing descriptions. Confirm that materials and actions are equivalent.')
         if not notes:
             notes.append('Both estimates agree on the matched item, quantity and effective rate.')
-    return dict(status=status, citations=citations, notes=notes)
+    review = dict(status=status, citations=citations, notes=notes)
+    if cross is not None:
+        review['independent'] = 'confirmed'
+    return review
 
 
 class Question(BaseModel):
