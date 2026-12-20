@@ -45,3 +45,9 @@
 .field-picker .map-warning{color:#944306;margin:6px 0}
 .map-verified{background:#effaf5;color:#145342;padding:14px;margin:12px 0;border-radius:8px;font-size:13px;line-height:1.65;overflow-wrap:anywhere}
 .field-picker{margin-bottom:14px}
+.document-ai{padding:14px;margin:14px 0;border:1px solid #bcdcd8;background:#f2fbf9;border-radius:10px;color:#174d4d;line-height:1.55;font-size:13px;overflow-wrap:anywhere}
+.document-ai p{margin:8px 0}
+.document-ai summary{font-weight:650;cursor:pointer}
+.document-ai label,.modal .document-ai label,.doc-source .document-ai label{display:flex;gap:8px;align-items:center;margin:10px 0;font-weight:600}
+.document-ai input[type=checkbox]{width:17px;height:17px;margin:0;accent-color:#166958}
+.document-ai button{margin:5px 0}

@@ -26,6 +26,11 @@ def canonical(row):
 
 class ParseError(ValueError): pass
 
+
+class UnsupportedLayout(ParseError):
+    """A local format limitation eligible for explicit vision fallback."""
+
+
 AMOUNT=re.compile(r'\$\s?\d[\d,]*(?:\.\d{2})?\b|\b\d[\d,]*\.\d{2}\b')
 def row_like(line):
     """Looks like a line item but is not the exact supported format (wrong case, missing spacing or prefix)."""
@@ -89,7 +94,7 @@ def extract_with_coverage(data, side, filename, *, columns=None, preview=False):
             if any(hidden.strip() for _,hidden in texts):
                 raise ParseError('Hidden text in a table PDF. Check the document and export a visible CSV.')
             if not texts or any(not body.strip() for body,_ in texts):
-                raise ParseError('No readable text on one or more pages. Export a text PDF or CSV.')
+                raise UnsupportedLayout('No readable text on one or more pages. Export a text PDF or CSV.')
             pages = [body if '|' in body else page.extract_text(extraction_mode='layout')
                      for page,(body,_) in zip(reader.pages,texts)]
             return tables.parse(data,side,filename,'pdf',pages,columns=columns,preview=preview)

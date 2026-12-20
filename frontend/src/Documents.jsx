@@ -56,21 +56,42 @@ function Source({side,claim,busy,send,onEditing,post}){
      setMapping(data)
    }catch(e){setError(e.message)}
  }
+ const vision=doc?.method==='vision'
+ const [consent,setConsent]=useState(false)
+ const [local,setLocal]=useState(null)
  const current=doc?.pages[page-1]
  const checking=doc && editable && (!doc.confirmed||editing)
  async function request(path,body){
    setError('')
-   try{await send(url.slice(4)+path,body);edit(false)}
+   try{
+     const response=await send(url.slice(4)+path,body)
+     if(response.method==='local')setLocal(response.rows)
+     edit(false)
+   }
    catch(e){setError(e.message)}
  }
  return <section className="doc-source">
    <h3>{side==='carrier'?'Carrier':'Contractor'}</h3>
    <Page url={url} page={page} count={doc?.pages.length} onPage={setPage}/>
    {!doc && editable && <><p>For image-only PDFs up to five pages, use English OCR on this server.</p>
-     <button className="secondary" disabled={busy} onClick={()=>request('/ocr')}>Read {side} scan</button></>}
+     <button className="secondary" disabled={busy} onClick={()=>request('/ocr')}>Read {side} scan</button>
+     <div className="document-ai">
+       <b>Document Intelligence v3</b>
+       <p>Try the local parser first. For an unsupported layout, send up to five full page images to OpenAI for a draft. Images are unredacted. Synthetic estimates only. API charges may apply.</p>
+       <label><input type="checkbox" disabled={busy} checked={consent} onChange={e=>setConsent(e.target.checked)}/> Allow OpenAI for this {side} PDF</label>
+       <button className="secondary" disabled={!consent||busy} onClick={()=>{setConsent(false);request('/intelligence',{allow_openai:true,version:claim._v})}}>Read with AI fallback</button>
+       {local!=null&&<p role="status">Read {local} rows locally. No images sent. Run comparison to continue.</p>}
+     </div></>}
    {current && <>
+     {vision?<div className="document-ai">
+       <b>Vision draft · {doc.model}</b>
+       <p>Confidence labels are model estimates. Check for missing rows and confirm the printed subtotal.</p>
+       {!doc.confirmed&&doc.warning&&<p className="uncertain">{doc.warning}</p>}
+       {current.lines.map((line,i)=><p key={i} className={line.confidence==='high'?'':'uncertain'}>{line.confidence} · {line.text}</p>)}
+     </div>:<>
      <p><b>OCR confidence · {current.confidence}/100</b> · Average word score before edits</p>
      {current.lines.filter(l=>l.confidence<80).map((l,i)=><p className="uncertain" key={i}>Check · {l.confidence}/100 · {l.text}</p>)}
+     </>}
      {checking?<div>
        <p>Check every page against the original. Separate columns with | and finish with one total on the last page.</p>
        <details><summary>Example layout</summary><pre>{'Description | Qty | Unit | Rate | Amount\nRoof vent | 2 | EA | 35.00 | 70.00\nTotal | 70.00'}</pre></details>
@@ -88,7 +109,10 @@ function Source({side,claim,busy,send,onEditing,post}){
        <pre>{doc.confirmed?.[page-1]}</pre>
        {editable&&<button className="link" disabled={busy} onClick={()=>edit(true)}>Edit transcription</button>}
      </>}
-     <details><summary>Original OCR text</summary><pre>{current.text}</pre></details>
+     {vision&&editable&&!doc.confirmed&&<button className="link" disabled={busy} onClick={()=>{
+       if(window.confirm('Discard this vision draft and any edits? The original PDF and usage record will remain.'))request('/discard-vision?version='+claim._v)
+     }}>Discard vision draft</button>}
+     <details><summary>{vision?'Original vision draft':'Original OCR text'}</summary><pre>{current.text}</pre></details>
    </>}
    {error&&<p role="alert" className="uncertain">{error}</p>}
  </section>
@@ -106,4 +130,15 @@ export default function Documents({claim,busy,send,onEditing,post}){
      <Source key={side+!!claim.documents?.[side]} {...{claim,side,busy,send,onEditing,post}}/>
    )}</div>}</div>
  </div>
+}
+
+export function DocumentUsage({usage}){
+ if(!usage?.length)return null
+ const complete=usage.every(u=>u.estimated_usd!=null)
+ const total=usage.reduce((sum,u)=>sum+Number(u.estimated_usd),0)
+ return <details className="document-ai">
+   <summary>Document AI · {usage.length} saved proposals {complete&&' · estimated $'+total.toFixed(5)}</summary>
+   {usage.map((u,i)=><p key={i}>{u.side} · {u.operation} · {u.model} · {u.input_tokens??'—'} input / {u.output_tokens??'—'} output tokens</p>)}
+   <small>Saved proposals only. {complete?'Calculated using server rates.':'Cost unavailable without token counts and server rates.'} Check provider billing for actual charges.</small>
+ </details>
 }

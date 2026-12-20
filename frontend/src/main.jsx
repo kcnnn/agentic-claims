@@ -1,7 +1,7 @@
 import React,{useState,useEffect} from 'react';
 import {createRoot} from 'react-dom/client';
 import './styles.css';
-import Documents from './Documents.jsx';
+import Documents,{DocumentUsage} from './Documents.jsx';
 import ColumnMap from './ColumnMap.jsx';
 const money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format((n||0)/100);
 const statusLabel={ready:'Ready to run',running:'Processing',review:'Needs review',approved:'Report approved',failed:'Failed',complete:'Complete',pending:'Queued'};
@@ -64,7 +64,11 @@ function App(){
  async function documentAction(path,body){
    setBusy(true)
    setError('')
-   try{update(await post(path,body))}finally{setBusy(false)}
+   try{
+     const response=await post(path,body)
+     if(response.id)update(response)
+     return response
+   }finally{setBusy(false)}
  }
  const [editingScans,setEditingScans]=useState({})
  const awaitingOCR=Object.values(editingScans).some(Boolean)||Object.values(claim?.documents||{}).some(d=>!d.confirmed)
@@ -96,10 +100,11 @@ function App(){
      {claim.mappings?.[side]?'Edit':'Map'} {side} columns
    </button>)}
  </div>}
+ <DocumentUsage usage={claim.document_usage}/>
  <Documents post={post} key={claim.id} claim={claim} busy={busy} send={documentAction} onEditing={(side,active)=>setEditingScans(old=>({...old,[side]:active}))}/>
  {result?.coverage && Object.values(result.coverage).some(c=>c.format) && <div className="import-guide">
    <b>Manual source review required</b>
-   <p>{Object.entries(result.coverage).map(([side,c])=>side+' · '+c.parsed_rows+' rows'+(c.row_check?' independently checked':c.format==='ocr'?' transcribed from scan':'')).join(' / ')}</p>
+   <p>{Object.entries(result.coverage).map(([side,c])=>side+' · '+c.parsed_rows+' rows'+(c.row_check?' independently checked':c.format==='vision'?' reviewed vision draft':c.format==='ocr'?' transcribed from scan':'')).join(' / ')}</p>
    <p>Spreadsheet checks confirm individual rows. Verify the comparison against both original files before approving.</p>
  </div>}
  {claim.error&&<div className="error">{claim.error}</div>}
@@ -123,7 +128,7 @@ function App(){
  {view==='architecture'&&<><div className="architecture"><h2>Estimate reconciliation department</h2><p>Real local task execution, shared SQLite claim state and explicit human review. Worker stages run sequentially with durable status and evidence.</p><div className="worker-grid">{['Extraction|Parse supported estimate rows; retain page, raw line and file hash','Matching|Group by section, unit, code and curated aliases','Scope analysis|Detect missing line items and quantify differences','Pricing analysis|Calculate net cost and attribution with Decimal','Verification|Check row conservation, evidence and reconciled amounts','Reporting|Produce structured report and export'].map((s,i)=><div className="panel worker" key={s}><span className="task-number">{i+1}</span><h3>{s.split('|')[0]}</h3><p>{s.split('|')[1]}</p><span className="badge complete"><i/>Implemented</span></div>)}</div><section className="panel padding"><h2>Extension boundaries</h2><p><b>Implemented:</b> six deterministic workers, API, SQLite, PDF parsing for the supplied format, evaluation runner, human decisions and audit history.</p><p><b>Not implemented:</b> model-powered semantic agents, autonomous swarms, OCR, arbitrary estimate formats, distributed execution, carrier integrations, identity/authentication, coverage decisions and payments.</p></section></div></>}
  </main>
  {dialog&&<div className="overlay" onClick={()=>!busy&&setDialog(null)}><div className="modal" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}><button className="close" onClick={()=>!busy&&setDialog(null)}>×</button>
- {dialog.type==='mapping'&&<ColumnMap {...{claim,api,post,busy}} side={dialog.side} apply={async(path,body)=>{await documentAction(path,body);setDialog(null)}}/>}
+ {dialog.type==='mapping'&&<ColumnMap send={documentAction} {...{claim,api,post,busy}} side={dialog.side} apply={async(path,body)=>{await documentAction(path,body);setDialog(null)}}/>}
  {dialog.type==='sample'&&<><h2>Load a synthetic claim</h2><p>Select one of the 20 benchmark scenarios. Creates a new local claim with two PDF sources.</p><label>Scenario<select value={sampleId} onChange={e=>setSampleId(e.target.value)}>{samples.map(s=><option key={s.id} value={s.id}>{s.id}. {s.title}</option>)}</select></label><button className="primary full" onClick={loadSample} disabled={busy}>Create sample claim</button></>}
  {dialog.type==='upload'&&<form onSubmit={upload}><h2>New estimate comparison</h2><p>Choose a PDF, UTF-8 CSV or Excel (.xlsx) for each side. Formats may differ. Use synthetic data only, up to 10 MB per file.</p>
  <div className="import-guide">

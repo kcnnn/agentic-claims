@@ -183,7 +183,7 @@ def number(value, monetary=True):
 
 
 def parse(data,side,name,kind,pages=None,*,columns=None,preview=False):
-    from .engine import ParseError, cents, normalize
+    from .engine import ParseError, UnsupportedLayout, cents, normalize
     records = pdf_rows(pages) if pages else spreadsheet(data) if kind=='xlsx' else csv_rows(data)
     digest = hashlib.sha256(data).hexdigest()
     rows,seen,header = [],set(),None
@@ -213,7 +213,12 @@ def parse(data,side,name,kind,pages=None,*,columns=None,preview=False):
                 check_header(cells)
                 original = cells
                 header = suggest(cells) if columns is None else columns
-                validate_columns(header,len(cells))
+                try:
+                    validate_columns(header,len(cells))
+                except ValueError as exc:
+                    if kind=='pdf' and columns is None:
+                        raise UnsupportedLayout(f'{position} — {exc}') from exc
+                    raise
                 continue
             if cells==original:
                 continue
@@ -221,6 +226,8 @@ def parse(data,side,name,kind,pages=None,*,columns=None,preview=False):
                 total = number(filled[1])
                 continue
             if len(header)!=len(cells):
+                if kind=='pdf' and columns is None:
+                    raise UnsupportedLayout(f'{position} — Column count differs from the header.')
                 raise ValueError('Column count differs from the header.')
             if any(k=='ignore' and re.search(r'[$€£]|\d[.,]\d|^[+-]?\d+$',v)
                    for k,v in zip(header,cells)):
@@ -243,6 +250,8 @@ def parse(data,side,name,kind,pages=None,*,columns=None,preview=False):
                                            raw=raw or json.dumps(fields,ensure_ascii=False),sha256=digest)))
         if not rows or total is None or total*100!=sum(r['amount_cents'] for r in rows):
             raise ValueError('Provide line items and one final subtotal matching their sum.')
+    except UnsupportedLayout:
+        raise
     except (ValueError,csv.Error) as exc:
         raise ParseError(f'{position} — {exc}') from exc
     except Exception as exc:

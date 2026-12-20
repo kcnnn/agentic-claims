@@ -92,6 +92,11 @@ def reviewed(data,side,name,doc):
     pages = doc['confirmed']
     if len(pages)!=len(doc['pages']) or any(not p.strip() or len(p)>40000 for p in pages):
         raise ValueError('Provide one nonempty transcription per page, up to 40,000 characters each.')
+    if doc.get('method')=='vision':
+        rows,cov=tables.parse(data,side,name,'vision',pages,columns=doc.get('columns'))
+        cov['model']=doc['model']
+        cov['needs_visual_review']=True
+        return rows,cov
     rows,cov = tables.parse(data,side,name,'ocr',pages,columns=doc.get('columns'))
     cov['ocr_confidence'] = [p['confidence'] for p in doc['pages']]
     return rows,cov

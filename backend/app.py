@@ -1,6 +1,6 @@
 import hashlib
 import httpx
-from . import documents
+from . import documents, intelligence
 from . import tables, audit, semantic, scope, explanation, evidence, supplement, supervisor
 from pathlib import Path
 from contextlib import closing
@@ -13,7 +13,7 @@ from fastapi.responses import Response, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import Literal
-from .engine import extract_with_coverage, run, STAGES, money
+from .engine import UnsupportedLayout, extract_with_coverage, run, STAGES, money
 from .fixtures import CASES,sample
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -216,6 +216,93 @@ def document_source(cid,side):
     return state,data
 
 
+def authorize_document(state,body):
+    if not body.allow_openai:
+        raise HTTPException(403,'Explicit permission required for OpenAI document processing.')
+    if state['_v']!=body.version or state['status'] not in ('ready','failed') or state['id'] in SUPERVISING:
+        raise HTTPException(409,'Document changed or comparison started. Reload before retrying.')
+
+
+def require_document_key():
+    if not os.getenv('OPENAI_API_KEY'):
+        raise HTTPException(503,'Set OPENAI_API_KEY on the server or use the local tools.')
+
+
+def document_proposal(state,side,operation,fn,source):
+    try:
+        result,usage=fn(source)
+    except (httpx.HTTPError,ValueError,KeyError,TypeError,IndexError):
+        raise HTTPException(502,'OpenAI returned no usable proposal. Check the model, credentials and input.')
+    state.setdefault('document_usage',[]).append(dict(**usage,side=side,operation=operation,at=now()))
+    event(state,'OpenAI document proposal',f"{side} · {operation} · {usage['model']}")
+    return result,usage
+
+
+@app.post('/api/claims/{cid}/mapping/{side}/ai')
+def suggest_columns(cid,side:Literal['carrier','contractor'],body:intelligence.Request):
+    state,source=mapping_source(cid,side)
+    authorize_document(state,body)
+    require_document_key()
+    try:
+        preview=extract_with_coverage(*source,preview=True)
+    except ValueError as exc:
+        raise HTTPException(422,str(exc))
+    proposal,_=document_proposal(state,side,'columns',intelligence.propose,preview)
+    state.setdefault('column_advice',{})[side]=proposal
+    save(state)
+    return state
+
+
+@app.post('/api/claims/{cid}/documents/{side}/intelligence')
+def analyze_document(cid,side:Literal['carrier','contractor'],body:intelligence.Request):
+    state,data=document_source(cid,side)
+    authorize_document(state,body)
+    if side in state.get('documents',{}):
+        raise HTTPException(409,'Review the existing transcription first.')
+    index=0 if side=='carrier' else 1
+    args=(data,'AB'[index],state['files'][index])
+    try:
+        rows,cov=extract_with_coverage(*args,columns=state.get('mappings',{}).get(side))
+    except UnsupportedLayout:
+        pass
+    except ValueError as exc:
+        raise HTTPException(422,str(exc))
+    else:
+        if cov['ignored_with_amounts']:
+            raise HTTPException(422,'Inspect skipped monetary text before proceeding.')
+        return dict(method='local',rows=len(rows))
+    require_document_key()
+    try:
+        content=intelligence.images(data)
+    except Exception:
+        raise HTTPException(422,'Use up to five renderable PDF pages. Check for hidden text, fixed records and rendering limits.')
+    pages,usage=document_proposal(state,side,'vision',intelligence.transcribe,content)
+    doc=dict(method='vision',model=usage['model'],pages=pages,digest=hashlib.sha256(data).hexdigest())
+    try:
+        documents.reviewed(*args,dict(doc,confirmed=[p['text'] for p in pages]))
+    except ValueError as exc:
+        doc['warning']=str(exc)
+    state.setdefault('documents',{})[side]=doc
+    # Existing mappings stay attached to the original file if the draft is discarded.
+    state.update(status='ready',error=None)
+    save(state)
+    return state
+
+
+@app.post('/api/claims/{cid}/documents/{side}/discard-vision')
+def discard_vision(cid,side:Literal['carrier','contractor'],version:int):
+    with LOCK:
+        state,_=document_source(cid,side)
+        doc=state.get('documents',{}).get(side,{})
+        if (state['_v']!=version or state['status'] not in ('ready','failed')
+                or doc.get('method')!='vision' or doc.get('confirmed')):
+            raise HTTPException(409,'Only a current unconfirmed vision draft can be discarded.')
+        del state['documents'][side]
+        event(state,'Vision draft discarded',side)
+        save(state)
+        return state
+
+
 @app.get('/api/claims/{cid}/documents/{side}/pages/{page}')
 def preview_page(cid,side:Literal['carrier','contractor'],page:int):
     _,data = document_source(cid,side)
@@ -274,7 +361,7 @@ def confirm_document(cid,side:Literal['carrier','contractor'],body:documents.Con
             rows,_ = documents.reviewed(data,'AB'[index],state['files'][index],doc)
         except ValueError as exc:
             raise HTTPException(422,str(exc))
-        event(state,'OCR confirmed',f"{side} · {len(rows)} rows by {doc['reviewer']}")
+        event(state,'Vision confirmed' if doc.get('method')=='vision' else 'OCR confirmed',f"{side} · {len(rows)} rows by {doc['reviewer']}")
         save(state)
         return state
 

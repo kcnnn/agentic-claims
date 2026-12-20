@@ -8,13 +8,15 @@ const dom=new JSDOM('<!doctype html><html><body><div id="root"></div></body></ht
 globalThis.window=dom.window;globalThis.document=dom.window.document;
 globalThis.MutationObserver=dom.window.MutationObserver;
 const nativeFetch=globalThis.fetch;globalThis.fetch=(url,options)=>nativeFetch(new URL(url,base),options);
-let scanClaim
+let scanClaim,visionClaim
 if(process.env.TEST_OCR){
  const form = new FormData()
  form.set('title','OCR check')
  for(const [side,name] of [['carrier','scanned-carrier.pdf'],['contractor','scanned-counterpart.csv']]){
    form.set(side,await (await fetch('/'+name)).blob(),name)
  }
+ if(process.env.MOCK_DOCUMENT_API==='1')
+   visionClaim=await (await fetch('/api/claims',{method:'POST',body:form})).json()
  scanClaim=await (await fetch('/api/claims',{method:'POST',body:form})).json()
 }
 const mapForm=new FormData()
@@ -73,6 +75,15 @@ function mapColumn(i,value){
  select.dispatchEvent(new window.Event('change',{bubbles:true}))
 }
 assert(!button('Validate all rows'))
+assert(!button('Suggest fields with AI'))
+if(visionClaim){
+ document.querySelector('.modal .document-ai input').click()
+ await click('Suggest fields with AI')
+ await wait(()=>button('Use suggestions in editor'),'model advice')
+ assert(!button('Validate all rows'))
+ await click('Use suggestions in editor')
+ await wait(()=>button('Validate all rows'),'apply suggested columns')
+}
 mapColumn(3,'quantity')
 mapColumn(4,'rate')
 mapColumn(5,'amount')
@@ -88,6 +99,22 @@ await click('Save mapping')
 await wait(()=>button('Edit contractor columns'),'persisted mapping')
 await click('Run comparison')
 await wait(()=>document.querySelector('.summary')?.textContent.includes('$328.50'),'mapped comparison')
+if(visionClaim){
+ await click(visionClaim.id)
+ await click('Preview documents')
+ await wait(()=>document.querySelector('.doc-source .document-ai input'),'permission checkbox')
+ assert(!button('Read with AI fallback'))
+ document.querySelector('.doc-source .document-ai input').click()
+ await click('Read with AI fallback')
+ await wait(()=>document.querySelector('.doc-source textarea'),'vision draft')
+ assert(document.body.textContent.includes('Vision draft'))
+ assert(document.body.textContent.includes('230 input'))
+ assert(!button('Run comparison'))
+ typeIn('.doc-source input','Test reader')
+ await click('Confirm all')
+ await click('Run comparison')
+ await wait(()=>document.querySelector('.summary')?.textContent.includes('$35.00'),'vision comparison')
+}
 if(scanClaim){
  await click(scanClaim.id)
  await click('Preview documents')

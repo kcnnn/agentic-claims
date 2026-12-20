@@ -38,7 +38,7 @@ export function FieldPicker({data,columns,change,disabled}){
  </div>
 }
 
-export default function ColumnMap({claim,side,api,post,apply,busy}){
+export default function ColumnMap({claim,side,api,post,apply,busy,send}){
  const path='/claims/'+claim.id+'/mapping/'+side
  const [data,setData]=useState(null),[columns,setColumns]=useState([])
  const [error,setError]=useState(''),[result,setResult]=useState(null),[checking,setChecking]=useState(false)
@@ -52,6 +52,16 @@ export default function ColumnMap({claim,side,api,post,apply,busy}){
    return ()=>controller.abort()
  },[path])
  function change(next){setColumns(next);setResult(null);setError('')}
+ const [consent,setConsent]=useState(false)
+ const advice=claim.column_advice?.[side]
+ async function propose(){
+   setConsent(false)
+   setError('')
+   try{
+     const state=await send(path+'/ai',{allow_openai:true,version:data.version})
+     setData({...data,version:state._v})
+   }catch(e){setError(e.message)}
+ }
  async function check(save){
    setError('')
    setChecking(true)
@@ -70,6 +80,17 @@ export default function ColumnMap({claim,side,api,post,apply,busy}){
    {!data&&!error&&<p>Reading source columns…</p>}
    {data&&<>
      <p>Match each heading to a field. Examples come from the first few items. Fields marked * are required. Only ignore nonfinancial text.</p>
+     <div className="document-ai">
+       <b>AI column suggestions</b>
+       <p>Send headings and sample value types to OpenAI. Keep personal information out of headers. Synthetic data only. API charges may apply.</p>
+       <label><input type="checkbox" disabled={locked} checked={consent} onChange={e=>setConsent(e.target.checked)}/> Allow OpenAI for these columns</label>
+       <button className="secondary" disabled={locked||!consent} onClick={propose}>Suggest fields with AI</button>
+       {advice&&<>
+         <p>{advice.columns.map((key,i)=>(i+1)+'. '+(fields[key]||'Unknown')).join(' · ')}</p>
+         {advice.uncertain.length>0&&<p>Double-check columns {advice.uncertain.join(', ')}</p>}
+         <button className="link" disabled={locked} onClick={()=>change(advice.columns)}>Use suggestions in editor</button>
+       </>}
+     </div>
      <FieldPicker {...{data,columns,change}} disabled={locked}/>
    </>}
    {error&&<div className="error" role="alert">{error}</div>}
