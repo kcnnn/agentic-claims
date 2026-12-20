@@ -2,6 +2,7 @@ import React,{useState,useEffect} from 'react';
 import {createRoot} from 'react-dom/client';
 import './styles.css';
 import Documents from './Documents.jsx';
+import ColumnMap from './ColumnMap.jsx';
 const money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format((n||0)/100);
 const statusLabel={ready:'Ready to run',running:'Processing',review:'Needs review',approved:'Report approved',failed:'Failed',complete:'Complete',pending:'Queued'};
 async function api(path,opts={}){const r=await fetch('/api'+path,opts);if(!r.ok){let x;try{x=await r.json()}catch{}throw Error(typeof x?.detail==='string'?x.detail:'Request failed ('+r.status+')')}return r.json()}
@@ -90,7 +91,12 @@ function App(){
  <section className="panel detail">{loadError?<div role="alert" className="empty">Could not load {selected||'claims'} · {loadError} <button className="secondary" onClick={()=>setRetry(n=>n+1)}>Retry</button></div>:loading||(selected&&!claim)?<div role="status" className="empty">Loading claim details…</div>:!claim?<div className="empty"><div className="empty-icon">▤</div><h2>Start your first reconciliation</h2><p>Load a benchmark case or upload two estimates in PDF, CSV or Excel format.</p><button className="primary" onClick={()=>setDialog({type:'sample'})}>Load sample case</button></div>:<>
  <div className="claim-header"><div><div className="eyebrow">{claim.id}</div><h2>{claim.title}</h2><Badge value={claim.status}/></div><div className="stack-actions">{['ready','failed','running'].includes(claim.status)&&<button className="primary" disabled={busy||awaitingOCR} onClick={runClaim}>{busy?'Processing…':'▶ Run comparison'}</button>}{result&&<><a className="secondary" href={'/api/claims/'+selected+'/csv'}>CSV</a><a className="secondary" href={'/api/claims/'+selected+'/report'}>JSON</a></>}</div></div>
  <div className="sources">{claim.files.map((f,i)=><a key={i} href={'/api/claims/'+selected+'/source/'+(i?'contractor':'carrier')}><span className="file-icon">{f.split('.').pop().toUpperCase()}</span><div><small>{i?'CONTRACTOR ESTIMATE':'CARRIER ESTIMATE'}</small><b>{f}</b></div><span>↗</span></a>)}</div>
- <Documents key={claim.id} claim={claim} busy={busy} send={documentAction} onEditing={(side,active)=>setEditingScans(old=>({...old,[side]:active}))}/>
+ {['ready','failed'].includes(claim.status)&&<div className="map-tools">
+   {['carrier','contractor'].map(side=>!claim.documents?.[side]&&<button key={side} disabled={busy} className="secondary" onClick={()=>setDialog({type:'mapping',side})}>
+     {claim.mappings?.[side]?'Edit':'Map'} {side} columns
+   </button>)}
+ </div>}
+ <Documents post={post} key={claim.id} claim={claim} busy={busy} send={documentAction} onEditing={(side,active)=>setEditingScans(old=>({...old,[side]:active}))}/>
  {result?.coverage && Object.values(result.coverage).some(c=>c.format) && <div className="import-guide">
    <b>Manual source review required</b>
    <p>{Object.entries(result.coverage).map(([side,c])=>side+' · '+c.parsed_rows+' rows'+(c.row_check?' independently checked':c.format==='ocr'?' transcribed from scan':'')).join(' / ')}</p>
@@ -117,6 +123,7 @@ function App(){
  {view==='architecture'&&<><div className="architecture"><h2>Estimate reconciliation department</h2><p>Real local task execution, shared SQLite claim state and explicit human review. Worker stages run sequentially with durable status and evidence.</p><div className="worker-grid">{['Extraction|Parse supported estimate rows; retain page, raw line and file hash','Matching|Group by section, unit, code and curated aliases','Scope analysis|Detect missing line items and quantify differences','Pricing analysis|Calculate net cost and attribution with Decimal','Verification|Check row conservation, evidence and reconciled amounts','Reporting|Produce structured report and export'].map((s,i)=><div className="panel worker" key={s}><span className="task-number">{i+1}</span><h3>{s.split('|')[0]}</h3><p>{s.split('|')[1]}</p><span className="badge complete"><i/>Implemented</span></div>)}</div><section className="panel padding"><h2>Extension boundaries</h2><p><b>Implemented:</b> six deterministic workers, API, SQLite, PDF parsing for the supplied format, evaluation runner, human decisions and audit history.</p><p><b>Not implemented:</b> model-powered semantic agents, autonomous swarms, OCR, arbitrary estimate formats, distributed execution, carrier integrations, identity/authentication, coverage decisions and payments.</p></section></div></>}
  </main>
  {dialog&&<div className="overlay" onClick={()=>!busy&&setDialog(null)}><div className="modal" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}><button className="close" onClick={()=>!busy&&setDialog(null)}>×</button>
+ {dialog.type==='mapping'&&<ColumnMap {...{claim,api,post,busy}} side={dialog.side} apply={async(path,body)=>{await documentAction(path,body);setDialog(null)}}/>}
  {dialog.type==='sample'&&<><h2>Load a synthetic claim</h2><p>Select one of the 20 benchmark scenarios. Creates a new local claim with two PDF sources.</p><label>Scenario<select value={sampleId} onChange={e=>setSampleId(e.target.value)}>{samples.map(s=><option key={s.id} value={s.id}>{s.id}. {s.title}</option>)}</select></label><button className="primary full" onClick={loadSample} disabled={busy}>Create sample claim</button></>}
  {dialog.type==='upload'&&<form onSubmit={upload}><h2>New estimate comparison</h2><p>Choose a PDF, UTF-8 CSV or Excel (.xlsx) for each side. Formats may differ. Use synthetic data only, up to 10 MB per file.</p>
  <div className="import-guide">
@@ -124,6 +131,7 @@ function App(){
    <p>Include description, quantity, unit, unit price and amount. End with one subtotal. Use a single Excel sheet with values only. For image-only PDFs, choose Preview documents &amp; review scans after upload.</p>
    <p>Download example CSVs</p>
    <a href="/carrier-example.csv" download>Carrier</a> · <a href="/contractor-example.csv" download>Contractor</a>
+   <p>Custom headers · <a href="/mapping-example.csv" download>Mapping example</a></p>
    <p>Try a scanned comparison</p>
    <a href="/scanned-carrier.pdf" download>Scanned carrier PDF</a> · <a href="/scanned-counterpart.csv" download>Contractor CSV</a>
  </div><label>Claim label<input name="title" required placeholder="e.g. Synthetic roof estimate"/></label><label>Carrier estimate<input name="carrier" type="file" accept=".pdf,.csv,.xlsx" required/></label><label>Contractor estimate<input name="contractor" type="file" accept=".pdf,.csv,.xlsx" required/></label><button className="primary full" disabled={busy}>Create claim</button></form>}

@@ -24,7 +24,7 @@ def usd(cents):
 
 
 def prepare(state, a, b):
-    fresh = engine.run(a, b, *state['files'], scans=state.get('documents'))['findings']
+    fresh = engine.run(a, b, *state['files'], scans=state.get('documents'),mappings=state.get('mappings'))['findings']
     stored = state['result']['findings']
     if fresh != [dict(f, decision=None) for f in stored]:
         raise ValueError('Source mismatch')

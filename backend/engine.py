@@ -58,7 +58,7 @@ def page_text(page):
         if st['white'] or st['tr'] in (3,7) or (size is not None and abs(size)<1) or off: hidden.append(t)
     return (page.extract_text(visitor_operand_before=op,visitor_text=text) or ''),''.join(hidden)
 
-def extract_with_coverage(data, side, filename):
+def extract_with_coverage(data, side, filename, *, columns=None, preview=False):
     if len(data)>10*1024*1024: raise ParseError('Limit: 10 MB per estimate.')
     if not data.startswith(b'%PDF-'):
         try:
@@ -66,9 +66,12 @@ def extract_with_coverage(data, side, filename):
         except ValueError as exc:
             raise ParseError('Use a text PDF, UTF-8 CSV or Excel .xlsx file.') from exc
         from .sheetcheck import agrees
-        rows,coverage = tables.parse(data,side,filename,kind)
+        parsed = tables.parse(data,side,filename,kind,columns=columns,preview=preview)
+        if preview:
+            return parsed
+        rows,coverage = parsed
         try:
-            confirmed = agrees(data,kind,rows,side)
+            confirmed = agrees(data,kind,rows,side,columns)
         except Exception as exc:
             raise ParseError('Independent spreadsheet reader could not confirm the source.') from exc
         if not confirmed:
@@ -89,7 +92,9 @@ def extract_with_coverage(data, side, filename):
                 raise ParseError('No readable text on one or more pages. Export a text PDF or CSV.')
             pages = [body if '|' in body else page.extract_text(extraction_mode='layout')
                      for page,(body,_) in zip(reader.pages,texts)]
-            return tables.parse(data,side,filename,'pdf',pages)
+            return tables.parse(data,side,filename,'pdf',pages,columns=columns,preview=preview)
+        if preview or columns is not None:
+            raise ParseError('This PDF has fixed LINE records. Run comparison directly.')
         for page_idx,(body,hidden) in enumerate(texts,1):
             cov['hidden_text_chars']+=len(hidden.strip())
             if HIDDEN_ROW.search(hidden): raise ParseError(f'Hidden text on page {page_idx} contains line-item markers; a reviewer would not see it. Refusing.')
@@ -194,7 +199,7 @@ STAGES=[
  ('verify','Verification','Checks row conservation, arithmetic and evidence'),
  ('report','Reporting','Builds the structured reconciliation for review'),
 ]
-def run(left_bytes,right_bytes,left_name,right_name,progress=lambda *args:None, *, scans=None):
+def run(left_bytes,right_bytes,left_name,right_name,progress=lambda *args:None, *, scans=None, mappings=None):
     def stage(k,fn):
         progress(k,'running',None)
         try:
@@ -207,7 +212,7 @@ def run(left_bytes,right_bytes,left_name,right_name,progress=lambda *args:None, 
             if scans and key in scans:
                 from .documents import reviewed
                 return reviewed(data,side,name,scans[key])
-            return extract_with_coverage(data,side,name)
+            return extract_with_coverage(data,side,name,columns=(mappings or {}).get(key))
         l,lc=source('carrier',left_bytes,'A',left_name)
         r,rc=source('contractor',right_bytes,'B',right_name)
         return l,r,dict(carrier=lc,contractor=rc)

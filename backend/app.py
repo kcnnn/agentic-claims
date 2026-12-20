@@ -13,7 +13,7 @@ from fastapi.responses import Response, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import Literal
-from .engine import run, STAGES, money
+from .engine import extract_with_coverage, run, STAGES, money
 from .fixtures import CASES,sample
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -156,6 +156,58 @@ def source(cid,side:Literal['carrier','contractor']):
     return Response(data,media_type=tables.MIME[kind],headers={
         'Content-Disposition':f'attachment; filename="{cid}-{side}.{kind}"','X-Content-Type-Options':'nosniff'})
 
+class ColumnMap(BaseModel):
+    version: int
+    columns: list[str] = Field(min_length=5,max_length=64)
+
+
+def mapping_source(cid,side):
+    state,a,b=load(cid)
+    if state['status'] not in ('ready','failed') or cid in SUPERVISING:
+        raise HTTPException(409,'Mappings are locked during and after comparison.')
+    if side in state.get('documents',{}):
+        raise HTTPException(409,'Map scan columns in the transcription editor.')
+    index = 0 if side=='carrier' else 1
+    return state, (a if not index else b, 'AB'[index], state['files'][index])
+
+
+@app.get('/api/claims/{cid}/mapping/{side}')
+def preview_columns(cid,side:Literal['carrier','contractor']):
+    state,source=mapping_source(cid,side)
+    try:
+        preview=extract_with_coverage(*source,preview=True)
+    except ValueError as exc:
+        raise HTTPException(422,str(exc))
+    return dict(**preview,version=state['_v'],saved=state.get('mappings',{}).get(side))
+
+
+def check_columns(cid,side,body):
+    state,source=mapping_source(cid,side)
+    if state['_v']!=body.version:
+        raise HTTPException(409,'Claim changed. Reopen the column editor.')
+    try:
+        rows,coverage=extract_with_coverage(*source,columns=body.columns)
+    except ValueError as exc:
+        raise HTTPException(422,str(exc))
+    return state,dict(count=len(rows),total_cents=sum(r['amount_cents'] for r in rows),
+                      checked=coverage.get('row_check')=='confirmed',sample=rows[:3])
+
+
+@app.post('/api/claims/{cid}/mapping/{side}/validate')
+def validate_mapping(cid,side:Literal['carrier','contractor'],body:ColumnMap):
+    return check_columns(cid,side,body)[1]
+
+
+@app.post('/api/claims/{cid}/mapping/{side}')
+def apply_mapping(cid,side:Literal['carrier','contractor'],body:ColumnMap):
+    state,summary=check_columns(cid,side,body)
+    state.setdefault('mappings',{})[side]=body.columns
+    state.update(status='ready',error=None)
+    event(state,'Columns mapped',f"{side} · {summary['count']} rows · "+', '.join(body.columns))
+    save(state)
+    return state
+
+
 def document_source(cid,side):
     state,a,b = load(cid)
     data = a if side=='carrier' else b
@@ -195,6 +247,18 @@ def scan_document(cid,side:Literal['carrier','contractor']):
     return state
 
 
+@app.post('/api/claims/{cid}/documents/{side}/columns')
+def scan_columns(cid,side:Literal['carrier','contractor'],pages:list[str]):
+    state,_ = document_source(cid,side)
+    doc = state.get('documents',{}).get(side)
+    if not doc or len(pages)!=len(doc['pages']) or any(len(p)>40000 for p in pages):
+        raise HTTPException(422,'Provide the current transcription for each scanned page.')
+    try:
+        return tables.preview_grid(tables.pdf_rows(pages),'ocr')
+    except ValueError as exc:
+        raise HTTPException(422,str(exc))
+
+
 @app.post('/api/claims/{cid}/documents/{side}/confirm')
 def confirm_document(cid,side:Literal['carrier','contractor'],body:documents.Confirmation):
     with LOCK:
@@ -204,7 +268,7 @@ def confirm_document(cid,side:Literal['carrier','contractor'],body:documents.Con
             raise HTTPException(409,'Reload the current transcription before editing.')
         if not body.reviewer.strip():
             raise HTTPException(422,'Reviewer required.')
-        doc.update(confirmed=body.pages,reviewer=body.reviewer.strip(),at=now())
+        doc.update(columns=body.columns,confirmed=body.pages,reviewer=body.reviewer.strip(),at=now())
         index = 0 if side=='carrier' else 1
         try:
             rows,_ = documents.reviewed(data,'AB'[index],state['files'][index],doc)
@@ -233,7 +297,7 @@ def execute(cid):
             t.update(status=status,error=error,elapsed_ms=None if status=='running' else round((time.perf_counter()-timers[k])*1000,2))
             event(s,k+': '+status,error or t['name']); save(s)
         try:
-            s['result']=run(a,b,*s['files'],progress,scans=s.get('documents')); s['status']='review'
+            s['result']=run(a,b,*s['files'],progress,scans=s.get('documents'),mappings=s.get('mappings')); s['status']='review'
             event(s,'Review required','Reconciliation ready; no coverage or payment decision made')
         except Exception as e:
             s.update(status='failed',error=str(e)); event(s,'Run failed',str(e))
@@ -268,7 +332,7 @@ def review_evidence(cid, fid, ai: bool = False):
     finding = next((f for f in claim['result']['findings'] if f['id'] == fid), None)
     if not finding:
         raise HTTPException(404, 'Finding not found.')
-    review = evidence.assess(finding, a, b, claim['files'],claim.get('documents'))
+    review = evidence.assess(finding, a, b, claim['files'],claim.get('documents'),claim.get('mappings'))
     if ai and review['citations']:
         data = evidence.model_input(review)
         if len(json.dumps(data)) > 24000:

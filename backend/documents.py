@@ -15,6 +15,7 @@ class Confirmation(BaseModel):
     reviewer: str = Field(min_length=1,max_length=80)
     pages: list[str] = Field(min_length=1,max_length=5)
     version: StrictInt
+    columns: list[str] | None = Field(default=None,max_length=64)
 
 
 def read_pdf(data):
@@ -91,6 +92,6 @@ def reviewed(data,side,name,doc):
     pages = doc['confirmed']
     if len(pages)!=len(doc['pages']) or any(not p.strip() or len(p)>40000 for p in pages):
         raise ValueError('Provide one nonempty transcription per page, up to 40,000 characters each.')
-    rows,cov = tables.parse(data,side,name,'ocr',pages)
+    rows,cov = tables.parse(data,side,name,'ocr',pages,columns=doc.get('columns'))
     cov['ocr_confidence'] = [p['confidence'] for p in doc['pages']]
     return rows,cov

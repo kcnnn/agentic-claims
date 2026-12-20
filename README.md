@@ -121,7 +121,7 @@ The latest successful output persists under `scope_review` with an audit event. 
 
 ### Import estimates without vendor access
 
-In **New claim**, choose a file for each side. You can combine a text PDF, a UTF-8 comma-separated CSV and an Excel .xlsx workbook. Select **Run comparison** after creating the claim. Both sources are retained unchanged. Use synthetic data only.
+In **New claim**, choose a file for each side. You can combine a text PDF, a UTF-8 delimited CSV and an Excel .xlsx workbook. Select **Run comparison** after creating the claim. Both sources are retained unchanged. Use synthetic data only.
 
 The [carrier CSV](frontend/public/carrier-example.csv) and [contractor CSV](frontend/public/contractor-example.csv) give $1,063.00 and $1,391.50 respectively, a difference of $328.50. These files are also available in the upload dialog.
 
@@ -136,9 +136,20 @@ The [carrier CSV](frontend/public/carrier-example.csv) and [contractor CSV](fron
 
 Use one header with unique, recognized columns in any order and one item per row. End with a row containing only **Subtotal** or **Total** and the sum of all item amounts. Omit taxes and adjustments. Use US decimal formatting, positive quantities and nonnegative prices. Amounts must match quantity times rate rounded half up to cents. Missing IDs use row order. Without a section, all items share General. Without codes, matching uses descriptions and the existing curated aliases.
 
-- CSV and Excel tables start with the header. Export one visible worksheet as values without formulas, hidden rows or hidden columns. The file limit is 10 MB, with up to 5,000 table lines and 64 columns. Workbook contents must fit within 25 MB unpacked.
+- CSV accepts comma, semicolon, tab and pipe delimiters. CSV and Excel tables can have up to ten single-cell, nonnumeric title lines before the header and exact repeated headers between rows. Export one visible worksheet as values without formulas, hidden rows or hidden columns. The file limit is 10 MB, with up to 5,000 table lines and 64 columns. Workbook contents must fit within 25 MB unpacked.
 - Text PDF tables can use pipes or at least two spaces between columns. A compact single-space layout supports Description, Qty, Unit, Rate and Amount in that order. Keep descriptions on one line. For image-only files use the separate OCR workflow below. Encrypted files and arbitrary layouts remain unsupported.
 - An independent row check uses Calamine for Excel and a second CSV tokenizer for CSV. Any mismatch in row fields or declared totals stops comparison. The separate finding-level PDF reader covers only the original PDF layout below. For table imports, **Check evidence** and supervisor screening return unverified and the supervisor pauses AI analysis. Verify both originals manually before approving. Spreadsheet references use row numbers. Table PDF line numbers refer to extracted text.
+
+### Map unfamiliar columns
+
+1. In **New claim**, use the carrier CSV and [mapping example](frontend/public/mapping-example.csv) as the contractor file. Create the claim and choose **Map contractor columns** before comparison. Mapping is optional for recognized layouts.
+2. Check the examples for each heading. The editor suggests recognized names such as Work performed and Measure. For this sample assign Volume to Quantity, Each USD to Unit price, Extension to Amount and Memo to Ignore text. Check the assignments carefully. Swapping quantity and unit price can preserve the total.
+3. Choose **Validate all rows**. The server re-reads the source bytes, checks every item and verifies the final subtotal. Expect $1,391.50. Check the normalized preview and choose **Save mapping**. Reopen the editor to change it before comparison. The mapping is saved only for that side of this claim.
+4. Run comparison. The sample net increase is $328.50. The mapping is locked once comparison succeeds and is reused for evidence review, supervisor runs and supplement drafting.
+
+The mapping editor supports CSV, single-sheet XLSX and header-based text PDF tables. For an image-only PDF choose **Map scan columns** inside OCR review. Confirming the transcription validates and saves those assignments. Editing scan text resets column choices. Original fixed LINE records use their built-in schema.
+
+Each required field must appear once. Ignore text is intended for nonfinancial annotations. Keep all monetary and quantity columns, and review unmapped data before saving. This workflow cannot reconstruct absent headers or arbitrary merged, nested or multiline tables. For manual mappings, both spreadsheet readers use the chosen positions. Agreement verifies the values under those assignments, not the meaning of an unfamiliar column. Only saved mappings are retained.
 
 ### Document intelligence and local OCR
 

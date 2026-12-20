@@ -11,9 +11,9 @@ def unverified(why=None):
     return failed
 
 
-def assess(finding, carrier, contractor, files, scans=None):
+def assess(finding, carrier, contractor, files, scans=None, mappings=None):
     try:
-        result = engine.run(carrier, contractor, *files, scans=scans)
+        result = engine.run(carrier, contractor, *files, scans=scans,mappings=mappings)
     except ValueError:
         return unverified()
     return compare(finding, result, crosscheck.check(result, carrier, contractor))

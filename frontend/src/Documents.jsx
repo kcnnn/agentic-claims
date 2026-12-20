@@ -1,3 +1,4 @@
+import {FieldPicker,problems} from './ColumnMap.jsx'
 import React,{useEffect,useState} from 'react'
 
 function Page({url,page,count,onPage}){
@@ -32,7 +33,7 @@ function Page({url,page,count,onPage}){
  </div>
 }
 
-function Source({side,claim,busy,send,onEditing}){
+function Source({side,claim,busy,send,onEditing,post}){
  const [page,setPage]=useState(1)
  const doc=claim.documents?.[side]
  const [pages,setPages]=useState(()=>doc?.confirmed||doc?.pages.map(p=>p.text))
@@ -45,6 +46,16 @@ function Source({side,claim,busy,send,onEditing}){
  const [error,setError]=useState('')
  const url='/api/claims/'+claim.id+'/documents/'+side
  const editable=['ready','failed'].includes(claim.status)
+ const [mapping,setMapping]=useState(null)
+ const [columns,setColumns]=useState(doc?.columns||null)
+ async function mapScan(){
+   setError('')
+   try{
+     const data=await post(url.slice(4)+'/columns',pages)
+     setColumns(columns||data.suggested)
+     setMapping(data)
+   }catch(e){setError(e.message)}
+ }
  const current=doc?.pages[page-1]
  const checking=doc && editable && (!doc.confirmed||editing)
  async function request(path,body){
@@ -64,10 +75,13 @@ function Source({side,claim,busy,send,onEditing}){
        <p>Check every page against the original. Separate columns with | and finish with one total on the last page.</p>
        <details><summary>Example layout</summary><pre>{'Description | Qty | Unit | Rate | Amount\nRoof vent | 2 | EA | 35.00 | 70.00\nTotal | 70.00'}</pre></details>
        <label>Transcription · page {page}<textarea rows={9} value={pages[page-1]} disabled={busy}
-         onChange={e=>setPages(pages.map((v,i)=>i===page-1?e.target.value:v))}/></label>
+         onChange={e=>{setColumns(null);setMapping(null);setPages(pages.map((v,i)=>i===page-1?e.target.value:v))}}/></label>
+       <button className="link" disabled={busy} onClick={mapScan}>Map scan columns</button>
+       {mapping&&<FieldPicker data={mapping} columns={columns} change={setColumns} disabled={busy}/>}
+       {columns&&<p>Editing the transcription resets the mapping. Check it again before confirming.</p>}
        <label>Reviewer name<input value={reviewer} maxLength={80} onChange={e=>setReviewer(e.target.value)}/></label>
-       <button className="primary" disabled={busy||!reviewer.trim()} onClick={()=>request('/confirm',{pages,reviewer,version:claim._v})}>Confirm all {doc.pages.length} {doc.pages.length===1?'page':'pages'}</button>
-       {editing&&<button disabled={busy} className="link" onClick={()=>{setPages(doc.confirmed);edit(false)}}>Discard edits</button>}
+       <button className="primary" disabled={busy||!reviewer.trim()||!!(columns&&problems(columns).length)} onClick={()=>request('/confirm',{pages,columns,reviewer,version:claim._v})}>Confirm all {doc.pages.length} {doc.pages.length===1?'page':'pages'}</button>
+       {editing&&<button disabled={busy} className="link" onClick={()=>{setPages(doc.confirmed);setMapping(null);setColumns(doc.columns||null);edit(false)}}>Discard edits</button>}
        <p>Changes are saved on confirmation. Stay on this claim until then.</p>
      </div>:<>
        <p>Confirmed by {doc.reviewer}</p>
@@ -80,7 +94,7 @@ function Source({side,claim,busy,send,onEditing}){
  </section>
 }
 
-export default function Documents({claim,busy,send,onEditing}){
+export default function Documents({claim,busy,send,onEditing,post}){
  const [open,setOpen]=useState(!!claim.documents)
  const [visited,setVisited]=useState(!!claim.documents)
  const sides=['carrier','contractor'].filter((_,i)=>/\.pdf$/i.test(claim.files[i]))
@@ -89,7 +103,7 @@ export default function Documents({claim,busy,send,onEditing}){
    <button className="link" aria-expanded={open} onClick={()=>{setVisited(true);setOpen(!open)}}>{open?'Hide documents':'Preview documents & review scans'}</button>
    {Object.values(claim.documents||{}).some(d=>!d.confirmed)&&<p role="status">Confirm the transcription before running a comparison.</p>}
    <div hidden={!open}>{visited&&<div className="doc-grid">{sides.map(side=>
-     <Source key={side+!!claim.documents?.[side]} {...{claim,side,busy,send,onEditing}}/>
+     <Source key={side+!!claim.documents?.[side]} {...{claim,side,busy,send,onEditing,post}}/>
    )}</div>}</div>
  </div>
 }

@@ -17,6 +17,12 @@ if(process.env.TEST_OCR){
  }
  scanClaim=await (await fetch('/api/claims',{method:'POST',body:form})).json()
 }
+const mapForm=new FormData()
+mapForm.set('title','Custom columns')
+for(const [side,file] of [['carrier','carrier-example.csv'],['contractor','mapping-example.csv']]){
+ mapForm.set(side,await (await fetch('/'+file)).blob(),file)
+}
+const custom=await (await fetch('/api/claims',{method:'POST',body:mapForm})).json()
 const first=await (await fetch('/api/samples/1',{method:'POST'})).json()
 const second=await (await fetch('/api/samples/4',{method:'POST'})).json()
 const requests=[]
@@ -58,6 +64,30 @@ assert(!document.querySelector('.audit-broken'))
 auditOverride=null
 await click('Retry verification')
 await wait(()=>document.body.textContent.includes('Chain verified'),'audit recovery')
+await click(custom.id)
+await click('Map contractor columns')
+await wait(()=>document.querySelectorAll('.map-row select').length===7,'mapping preview')
+function mapColumn(i,value){
+ const select=document.querySelectorAll('.map-row select')[i]
+ select.value=value
+ select.dispatchEvent(new window.Event('change',{bubbles:true}))
+}
+assert(!button('Validate all rows'))
+mapColumn(3,'quantity')
+mapColumn(4,'rate')
+mapColumn(5,'amount')
+mapColumn(6,'ignore')
+await click('Validate all rows')
+await wait(()=>button('Save mapping'),'verified mapping')
+assert(document.querySelector('.map-verified').textContent.includes('$1391.50'))
+mapColumn(3,'rate')
+assert(!button('Save mapping'))
+mapColumn(3,'quantity')
+await click('Validate all rows')
+await click('Save mapping')
+await wait(()=>button('Edit contractor columns'),'persisted mapping')
+await click('Run comparison')
+await wait(()=>document.querySelector('.summary')?.textContent.includes('$328.50'),'mapped comparison')
 if(scanClaim){
  await click(scanClaim.id)
  await click('Preview documents')
@@ -66,6 +96,8 @@ if(scanClaim){
  await wait(()=>document.querySelector('.doc-source textarea'),'OCR transcript')
  assert(!button('Run comparison'))
  assert(document.querySelector('.doc-source textarea').value.includes('70.00'))
+ await click('Map scan columns')
+ await wait(()=>document.querySelector('.doc-source .map-row'),'scan mapping')
  typeIn('.doc-source input','Sample reader')
  await click('Confirm all')
  await click('Edit transcription')
