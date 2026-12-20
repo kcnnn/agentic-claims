@@ -31,6 +31,32 @@ def row_like(line):
     head=line.split('|')[0].strip().lower()
     return '|' in line and (head=='line' or head.startswith('line item') or len(line.split('|'))>=9)
 
+
+HIDDEN_ROW=re.compile(r'LINE\s*(ITEM\s*TOTAL)?\s*\|',re.I)
+def page_text(page):
+    """Return (text, hidden_text). Hidden = white or near-white fill, invisible render mode (3, 7), font under 1pt,
+    or placed outside the page box. Tracks device-colour operators and q/Q only; other colour spaces count as visible."""
+    st=dict(white=False,tr=0); stack=[]; hidden=[]
+    w=float(page.mediabox.width); h=float(page.mediabox.height); x0=float(page.mediabox.left); y0=float(page.mediabox.bottom)
+    def nums(a):
+        try: return [float(v) for v in a]
+        except (TypeError,ValueError): return None
+    def op(operator,args,cm,tm):
+        o=operator.decode('latin-1') if isinstance(operator,bytes) else str(operator)
+        if o=='q': stack.append(dict(st))
+        elif o=='Q' and stack: st.update(stack.pop())
+        elif o=='Tr' and args:
+            n=nums(args[:1]); st['tr']=int(n[0]) if n else 0
+        elif o in ('g','rg','k','sc','scn'):
+            n=nums(args)
+            if n: st['white']=(all(v<=0.02 for v in n) if (o=='k' or (o in('sc','scn') and len(n)==4)) else all(v>=0.98 for v in n)) and len(n) in (1,3,4)
+    def text(t,cm,tm,font,size):
+        if not t.strip(): return
+        x=tm[4]*cm[0]+tm[5]*cm[2]+cm[4]; y=tm[4]*cm[1]+tm[5]*cm[3]+cm[5]
+        off=x<x0-5 or x>x0+w+5 or y<y0-5 or y>y0+h+5
+        if st['white'] or st['tr'] in (3,7) or (size is not None and abs(size)<1) or off: hidden.append(t)
+    return (page.extract_text(visitor_operand_before=op,visitor_text=text) or ''),''.join(hidden)
+
 def extract_with_coverage(data, side, filename):
     if not data.startswith(b'%PDF-'): raise ParseError('File must be a PDF.')
     if len(data)>10*1024*1024: raise ParseError('Limit: 10 MB per PDF.')
@@ -39,9 +65,12 @@ def extract_with_coverage(data, side, filename):
         if reader.is_encrypted: raise ParseError('Encrypted PDFs are unsupported.')
         if len(reader.pages)>50: raise ParseError('Limit: 50 pages per PDF.')
         rows=[]; declared=[]; seen=set(); digest=hashlib.sha256(data).hexdigest()
-        cov=dict(pages=len(reader.pages),text_lines=0,row_lines=0,total_lines=0,ignored_lines=0,ignored_with_amounts=[])
+        cov=dict(pages=len(reader.pages),hidden_text_chars=0,text_lines=0,row_lines=0,total_lines=0,ignored_lines=0,ignored_with_amounts=[])
         for page_idx,page in enumerate(reader.pages,1):
-            for line_idx,line in enumerate((page.extract_text() or '').splitlines(),1):
+            body,hidden=page_text(page)
+            cov['hidden_text_chars']+=len(hidden.strip())
+            if HIDDEN_ROW.search(hidden): raise ParseError(f'Hidden text on page {page_idx} contains line-item markers; a reviewer would not see it. Refusing.')
+            for line_idx,line in enumerate(body.splitlines(),1):
                 line=line.strip()
                 if line: cov['text_lines']+=1
                 if line.startswith('LINE |'):

@@ -139,13 +139,49 @@ class Adversarial(unittest.TestCase):
         bad = list(GOLD); bad[1] = bad[1][:7] + (56701,)
         with self.assertRaises(ParseError): extract(build(lambda c, s: single_column(c, s, rows=bad, total=False) or c.drawString(40, 400, f'LINE ITEM TOTAL | {(TOTAL_CENTS+1)/100:.2f}')), 'A', 'x.pdf')
 
-    @unittest.expectedFailure
-    def test_invisible_row_is_not_read(self):
-        """White-on-white text is invisible to a human reviewer. A human-visible-only reading would give GOLD."""
+    def hidden_row_pdf(self, hide):
         def draw(c, s):
             single_column(c, s, rows=GOLD, total=False)
-            c.setFillColor(white); c.drawString(40, 300, 'LINE | 9 | Main roof | SHINGLE | Hidden shingles | 1 | SQ | 100 | 100.00')
+            hide(c, 'LINE | 9 | Main roof | SHINGLE | Hidden shingles | 1 | SQ | 100 | 100.00')
             c.setFillColor(black); c.drawString(40, 400, f'LINE ITEM TOTAL | {(TOTAL_CENTS+10000)/100:.2f}')
+        return build(draw)
+
+    def test_white_text_row_is_refused(self):
+        def hide(c, t): c.setFillColor(white); c.drawString(40, 300, t)
+        with self.assertRaisesRegex(ParseError, 'Hidden text'): extract(self.hidden_row_pdf(hide), 'A', 'x.pdf')
+
+    def test_near_white_and_cmyk_white_rows_are_refused(self):
+        from reportlab.lib.colors import Color, CMYKColor
+        for col in (Color(0.99, 0.99, 0.99), CMYKColor(0, 0, 0, 0)):
+            def hide(c, t, col=col): c.setFillColor(col); c.drawString(40, 300, t)
+            with self.assertRaisesRegex(ParseError, 'Hidden text'): extract(self.hidden_row_pdf(hide), 'A', 'x.pdf')
+
+    def test_invisible_render_mode_row_is_refused(self):
+        def hide(c, t):
+            o = c.beginText(40, 300); o.setTextRenderMode(3); o.textLine(t); c.drawText(o)
+        with self.assertRaisesRegex(ParseError, 'Hidden text'): extract(self.hidden_row_pdf(hide), 'A', 'x.pdf')
+
+    def test_tiny_font_and_off_page_rows_are_refused(self):
+        def tiny(c, t): c.setFillColor(black); c.setFont('Helvetica', 0.5); c.drawString(40, 300, t)
+        def off(c, t): c.setFillColor(black); c.setFont('Helvetica', 9); c.drawString(-900, 300, t)
+        for hide in (tiny, off):
+            with self.assertRaisesRegex(ParseError, 'Hidden text'): extract(self.hidden_row_pdf(hide), 'A', 'x.pdf')
+
+    def test_white_text_that_is_not_a_row_is_allowed_and_counted(self):
+        """Estimates legitimately print white headings on dark bands; that must not block extraction."""
+        from backend.engine import extract_with_coverage
+        def draw(c, s):
+            c.setFillColor(black); c.rect(0, 740, 612, 50, fill=1, stroke=0)
+            c.setFillColor(white); c.setFont('Helvetica-Bold', 16); c.drawString(40, 760, 'PROPERTY ESTIMATE')
+            c.setFillColor(black); single_column(c, s)
+        rows, cov = extract_with_coverage(build(draw), 'A', 'x.pdf')
+        self.assertEqual(len(rows), 3); self.assertEqual(cov['hidden_text_chars'], len('PROPERTY ESTIMATE'))
+
+    def test_colour_state_is_restored_after_q_Q(self):
+        """A white fill set inside q...Q must not leak to later visible rows."""
+        def draw(c, s):
+            c.saveState(); c.setFillColor(white); c.drawString(40, 780, 'banner'); c.restoreState()
+            single_column(c, s)
         self.assertEqual(got(build(draw)), norm(GOLD))
 
 
