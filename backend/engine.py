@@ -4,6 +4,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from io import BytesIO
 from pypdf import PdfReader
 import re, hashlib
+from . import tables
 
 D = Decimal
 def cents(n): return int((D(n)*100).quantize(D('1'), rounding=ROUND_HALF_UP))
@@ -58,16 +59,29 @@ def page_text(page):
     return (page.extract_text(visitor_operand_before=op,visitor_text=text) or ''),''.join(hidden)
 
 def extract_with_coverage(data, side, filename):
-    if not data.startswith(b'%PDF-'): raise ParseError('File must be a PDF.')
-    if len(data)>10*1024*1024: raise ParseError('Limit: 10 MB per PDF.')
+    if len(data)>10*1024*1024: raise ParseError('Limit: 10 MB per estimate.')
+    if not data.startswith(b'%PDF-'):
+        try:
+            kind = tables.file_type(filename,data)
+        except ValueError as exc:
+            raise ParseError('Use a text PDF, UTF-8 CSV or Excel .xlsx file.') from exc
+        return tables.parse(data,side,filename,kind)
     try:
         reader=PdfReader(BytesIO(data))
         if reader.is_encrypted: raise ParseError('Encrypted PDFs are unsupported.')
         if len(reader.pages)>50: raise ParseError('Limit: 50 pages per PDF.')
         rows=[]; declared=[]; seen=set(); digest=hashlib.sha256(data).hexdigest()
         cov=dict(pages=len(reader.pages),hidden_text_chars=0,text_lines=0,row_lines=0,total_lines=0,ignored_lines=0,ignored_with_amounts=[])
-        for page_idx,page in enumerate(reader.pages,1):
-            body,hidden=page_text(page)
+        texts = [page_text(page) for page in reader.pages]
+        if not any(re.search(r'^\s*LINE \|', body, re.M) for body,_ in texts):
+            if any(hidden.strip() for _,hidden in texts):
+                raise ParseError('Hidden text in a table PDF. Check the document and export a visible CSV.')
+            if not texts or any(not body.strip() for body,_ in texts):
+                raise ParseError('No readable text on one or more pages. Export a text PDF or CSV.')
+            pages = [body if '|' in body else page.extract_text(extraction_mode='layout')
+                     for page,(body,_) in zip(reader.pages,texts)]
+            return tables.parse(data,side,filename,'pdf',pages)
+        for page_idx,(body,hidden) in enumerate(texts,1):
             cov['hidden_text_chars']+=len(hidden.strip())
             if HIDDEN_ROW.search(hidden): raise ParseError(f'Hidden text on page {page_idx} contains line-item markers; a reviewer would not see it. Refusing.')
             for line_idx,line in enumerate(body.splitlines(),1):
@@ -164,7 +178,7 @@ def verify(left,right,groups,coverage=None):
     return dict(checks=checks,passed=all(checks.values()))
 
 STAGES=[
- ('extract','Extraction','Reads supported PDF rows and captures source lines'),
+ ('extract','Extraction','Reads supported estimate rows and captures source lines'),
  ('match','Matching','Exact codes, curated aliases and section/unit-aware grouping'),
  ('scope','Scope analysis','Identifies missing items and quantity differences'),
  ('price','Pricing analysis','Integer-cent arithmetic and discrepancy attribution'),

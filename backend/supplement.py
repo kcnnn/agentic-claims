@@ -45,8 +45,9 @@ def prepare(state, a, b):
                 lines.append(f'{side} · No matching line')
             for row in rows:
                 e = row['evidence']
+                location = f"row {e['line']}" if e.get('format') in ('xlsx','csv') else f"page {e['page']}, line {e['line']}"
                 lines.append(f"{side} · {row['description']} · {row['quantity']} {unit} × "
-                             f"${row['rate']} = {usd(row['amount_cents'])} · page {e['page']}, line {e['line']}")
+                             f"${row['rate']} = {usd(row['amount_cents'])} · {location}")
         data.append(item)
     lines.append(f'\nNet adjustment requested · {usd(net)}')
     return dict(net_cents=net, schedule='\n'.join(lines),

@@ -5,7 +5,7 @@ from . import crosscheck, engine, semantic
 
 def unverified(why=None):
     failed = dict(status='unverified', citations=[], notes=[
-        'Could not reproduce the finding from the original PDFs. Inspect both documents before relying on it.'])
+        'Could not reproduce the finding from the original files. Inspect both documents before relying on it.'])
     if why:
         failed['notes'].append(why)
     return failed
@@ -26,6 +26,9 @@ def compare(finding, result, cross=None):
         return unverified()
     if cross is not None:
         ids = {r['id'] for r in fresh['left'] + fresh['right']}
+        if cross.get('unsupported'):
+            return dict(status='unverified', citations=[], notes=[
+                'The rows reproduced locally. Independent confirmation is unavailable for table imports. Check both original files manually.'])
         if cross['error']:
             return unverified('A second, independent PDF reader could not confirm the extracted rows.')
         if cross['extra']:

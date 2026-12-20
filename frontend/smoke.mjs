@@ -77,6 +77,21 @@ assert(letter.includes('$165.00'))
 await click('Audit trail')
 await wait(()=>document.body.textContent.includes('Chain verified'),'approved audit')
 assert(document.querySelectorAll('.checks .audit').length>3)
+await click('New claim')
+await wait(()=>document.querySelector('input[name="carrier"]'),'import dialog')
+const example=new FormData()
+example.set('title','CSV import check')
+for(const side of ['carrier','contractor']){
+ const file=side+'-example.csv'
+ assert(document.querySelector('input[name="'+side+'"]').accept.includes('.xlsx'))
+ const response=await fetch('/'+file)
+ assert(response.ok)
+ example.set(side,await response.blob(),file)
+}
+const uploaded=await (await fetch('/api/claims',{method:'POST',body:example})).json()
+const comparison=await (await fetch('/api/claims/'+uploaded.id+'/run',{method:'POST'})).json()
+assert.equal(comparison.result.totals.delta_cents,32850)
+document.querySelector('.modal .close').click()
 await click('Evaluations');
 await click('Run 20 cases');
 await wait(()=>document.body.textContent.includes('20 / 20'),'benchmark');

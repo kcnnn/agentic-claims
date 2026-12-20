@@ -52,6 +52,8 @@ def check(result, carrier, contractor):
     mismatched: stored row ids the second reader read differently or not at all.
     extra: row ids only the second reader found (the primary parser may have dropped them).
     error: the second reader failed, so nothing can be confirmed."""
+    if any(c.get('format') for c in result.get('coverage', {}).values()):
+        return dict(error=True, unsupported=True, mismatched=set(), extra=set())
     mismatched, extra = set(), set()
     try:
         for side, data, key in (('A', carrier, 'left_rows'), ('B', contractor, 'right_rows')):

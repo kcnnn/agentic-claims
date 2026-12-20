@@ -1,5 +1,5 @@
 import httpx
-from . import audit, semantic, scope, explanation, evidence, supplement, supervisor
+from . import tables, audit, semantic, scope, explanation, evidence, supplement, supervisor
 from pathlib import Path
 from contextlib import closing
 from datetime import datetime, timezone
@@ -136,13 +136,23 @@ def use_sample(idx:int):
 @app.post('/api/claims')
 async def upload(title:str=Form(...),carrier:UploadFile=File(...),contractor:UploadFile=File(...)):
     a=await carrier.read(10*1024*1024+1); b=await contractor.read(10*1024*1024+1)
-    if any(len(x)>10*1024*1024 or not x.startswith(b'%PDF-') for x in (a,b)): raise HTTPException(400,'Both files must be PDFs no larger than 10 MB.')
-    return create(title,a,b,Path(carrier.filename or 'carrier.pdf').name,Path(contractor.filename or 'contractor.pdf').name)
+    names = [Path(f.filename or 'estimate.pdf').name for f in (carrier,contractor)]
+    for name,data in zip(names,(a,b)):
+        if len(data)>10*1024*1024:
+            raise HTTPException(400,'Limit: 10 MB per file.')
+        try:
+            tables.file_type(name,data)
+        except ValueError:
+            raise HTTPException(400,'Use text PDF, UTF-8 CSV or Excel .xlsx files with matching extensions.')
+    return create(title,a,b,*names)
 
 @app.get('/api/claims/{cid}/source/{side}')
 def source(cid,side:Literal['carrier','contractor']):
     s,a,b=load(cid)
-    return Response(a if side=='carrier' else b,media_type='application/pdf',headers={'Content-Disposition':'attachment'})
+    data = a if side=='carrier' else b
+    kind = 'pdf' if data.startswith(b'%PDF-') else 'xlsx' if data.startswith(b'PK\x03\x04') else 'csv'
+    return Response(data,media_type=tables.MIME[kind],headers={
+        'Content-Disposition':f'attachment; filename="{cid}-{side}.{kind}"','X-Content-Type-Options':'nosniff'})
 
 @app.post('/api/claims/{cid}/run')
 def execute(cid):
@@ -509,7 +519,7 @@ def export_csv(cid):
     def safe(v): return "'"+v if isinstance(v,str) and v[:1] in ('=','+','-','@','\t','\r') else v
     w.writerow(['Claim','Report status','Finding','Section','Unit','Code','Carrier USD','Contractor USD','Delta USD','Quantity USD','Price USD','Scope USD','Flags','Evidence references','Decision','Reviewer note'])
     for f in s['result']['findings']:
-        dec=f['decision'] or {}; evidence='; '.join(f"{r['evidence']['side']} p{r['evidence']['page']} l{r['evidence']['line']}" for r in f['left']+f['right'])
+        dec=f['decision'] or {}; evidence='; '.join(f"{r['evidence']['side']} row {r['evidence']['line']}" if r['evidence'].get('format') in ('csv','xlsx') else f"{r['evidence']['side']} p{r['evidence']['page']} l{r['evidence']['line']}" for r in f['left']+f['right'])
         amounts=[money(f[k]) for k in ('left_cents','right_cents','delta_cents','quantity_cents','price_cents','scope_cents')]
         # Guard free text against spreadsheet formulas; leave numeric columns untouched so credits stay negative numbers.
         w.writerow([safe(x) for x in [cid,s['status'],f['id'],*f['key']]]+amounts+[safe(x) for x in [', '.join(f['kinds']),evidence,dec.get('decision','pending'),dec.get('note','')]])

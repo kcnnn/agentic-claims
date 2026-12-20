@@ -26,9 +26,9 @@ On Windows PowerShell use `py -m venv .venv` and `.venv\Scripts\Activate.ps1` in
 4. Click **Load sample** → **Mixed reconciliation** (case 20) → **Create sample claim** → **Run comparison**.
 5. Review the source-linked findings, record decisions and approve the report. Download CSV or JSON.
 6. Open **Evaluations** and click **Run 20 cases**. This executes the actual PDF comparison engine, not a precomputed score.
-7. Try **New claim** using any matching pair of PDFs from `samples/`.
+7. Try **New claim** with the two downloadable CSV examples or a matching pair of PDFs from `samples/`.
 
-Your claims, original PDF bytes, review decisions, audit events, worker status and latest evaluation results persist in `data/claims.sqlite3`. To reset the local demo, stop the server and delete that file. Audit events are stored in an append-only, hash-chained `audit_events` table (`GET /api/claims/{id}/audit/verify` checks a claim's chain). Set `AUDIT_HMAC_KEY` outside the database to key the chain; without it the chain only detects naive edits. Saves are version-checked, so a stale writer gets 409 instead of overwriting a newer save. Databases from v0.1 are upgraded in place on first start; back up `data/claims.sqlite3` before upgrading. `GET /api/claims?summary=true` lists claims without parsing their stored state. The interface is unauthenticated: keep it local and only use synthetic data.
+Your claims, original file bytes, review decisions, audit events, worker status and latest evaluation results persist in `data/claims.sqlite3`. To reset the local demo, stop the server and delete that file. Audit events are stored in an append-only, hash-chained `audit_events` table (`GET /api/claims/{id}/audit/verify` checks a claim's chain). Set `AUDIT_HMAC_KEY` outside the database to key the chain; without it the chain only detects naive edits. Saves are version-checked, so a stale writer gets 409 instead of overwriting a newer save. Databases from v0.1 are upgraded in place on first start; back up `data/claims.sqlite3` before upgrading. `GET /api/claims?summary=true` lists claims without parsing their stored state. The interface is unauthenticated: keep it local and only use synthetic data.
 
 ### For active React development
 
@@ -57,7 +57,7 @@ The benchmark gold labels are explicit expected numbers, group counts and discre
 
 | Worker | Input | Output | Execution |
 |---|---|---|---|
-| Extraction | Two PDFs | Normalized rows + file hash/page/raw line | Deterministic pypdf parser |
+| Extraction | Two estimate files | Normalized rows + file hash/page/raw line | PDF and table parsers |
 | Matching | Rows | Groups by section, unit, code/curated alias | Deterministic matcher |
 | Scope | Groups | Unmatched scope, quantities | Deterministic |
 | Pricing | Groups | Quantity/rate/scope attribution | Decimal arithmetic and cents |
@@ -119,7 +119,28 @@ The latest successful output persists under `scope_review` with an audit event. 
 
 **Core workflow.** the six workers represent future specialized AI agents. They are real functional code modules, not live model-powered agents; the six stages make no LLM calls, token consumption, semantic embeddings, autonomous agent negotiation or cloud swarms. The application has a synchronous sequential workflow with persistent stages, timing and audit events, not a parallel/distributed task queue. The verification worker tests internal consistency, not the correctness of coverage or physical damage.
 
-### Supported PDF format
+### Import estimates without vendor access
+
+In **New claim**, choose a file for each side. You can combine a text PDF, a UTF-8 comma-separated CSV and an Excel .xlsx workbook. Select **Run comparison** after creating the claim. Both sources are retained unchanged. Use synthetic data only.
+
+The [carrier CSV](frontend/public/carrier-example.csv) and [contractor CSV](frontend/public/contractor-example.csv) give $1,063.00 and $1,391.50 respectively, a difference of $328.50. These files are also available in the upload dialog.
+
+| Column | Examples |
+|---|---|
+| Description | Description, Item Description, Service |
+| Quantity | Qty, Quantity, Count |
+| Unit | Unit, UOM |
+| Unit price | Rate, Unit Cost, Unit Price |
+| Extended amount | Amount, Line Total, Extended Price |
+| Optional | ID, Section or Area, Code or SKU |
+
+Use one header with unique, recognized columns in any order and one item per row. End with a row containing only **Subtotal** or **Total** and the sum of all item amounts. Omit taxes and adjustments. Use US decimal formatting, positive quantities and nonnegative prices. Amounts must match quantity times rate rounded half up to cents. Missing IDs use row order. Without a section, all items share General. Without codes, matching uses descriptions and the existing curated aliases.
+
+- CSV and Excel tables start with the header. Export one visible worksheet as values without formulas, hidden rows or hidden columns. The file limit is 10 MB, with up to 5,000 table lines and 64 columns. Workbook contents must fit within 25 MB unpacked.
+- Text PDF tables can use pipes or at least two spaces between columns. A compact single-space layout supports Description, Qty, Unit, Rate and Amount in that order. Keep descriptions on one line. Scans, encrypted files, arbitrary vendor layouts and OCR are unsupported.
+- The independent reader currently supports only the original PDF layout below. For table imports, **Check evidence** and supervisor screening return unverified and the supervisor pauses AI analysis. Verify both originals manually before approving. Spreadsheet references use row numbers. Table PDF line numbers refer to extracted text.
+
+### Original PDF format
 
 The prototype deliberately supports text PDFs with machine-readable rows and an explicit line-item total. See included examples. Each line is:
 
@@ -128,7 +149,7 @@ LINE | 1 | Main roof | SHINGLE | Laminated composition shingles | 10 | SQ | 100 
 LINE ITEM TOTAL | 1000.00
 ```
 
-Use positive quantities, nonnegative rates/amounts, unique line IDs, and a subtotal equal to the exact computed sum of rows. Max 50 pages and 10 MB per PDF. No encrypted, scanned, arbitrary carrier/OCR, multi-line vendor layouts, item taxes, O&P, depreciation, or net claim settlement totals. The sample codes are fictional. The parser fails closed if declared totals are absent/inconsistent; it cannot detect every valid-looking omission where totals are also changed. It accepts only the documented format, not exported Xactimate PDFs in general.
+Use positive quantities, nonnegative rates/amounts, unique line IDs, and a subtotal equal to the exact computed sum of rows. Max 50 pages and 10 MB per PDF. No encrypted, scanned, arbitrary carrier/OCR, multi-line vendor layouts, item taxes, O&P, depreciation, or net claim settlement totals. The sample codes are fictional. The parser fails closed if declared totals are absent/inconsistent; it cannot detect every valid-looking omission where totals are also changed. Only the documented layouts are supported.
 
 ### Matching and financial semantics
 
@@ -141,7 +162,7 @@ Use positive quantities, nonnegative rates/amounts, unique line IDs, and a subto
 ## Architecture
 
 ```
-React UI -> FastAPI -> SQLite (claim record and original PDFs)
+React UI -> FastAPI -> SQLite (claim record and original estimates)
                   -> extraction -> matching -> scope -> pricing
                   -> verification -> report -> human review
                   -> synthetic eval runner -> persisted evaluation results
