@@ -65,7 +65,16 @@ def extract_with_coverage(data, side, filename):
             kind = tables.file_type(filename,data)
         except ValueError as exc:
             raise ParseError('Use a text PDF, UTF-8 CSV or Excel .xlsx file.') from exc
-        return tables.parse(data,side,filename,kind)
+        from .sheetcheck import agrees
+        rows,coverage = tables.parse(data,side,filename,kind)
+        try:
+            confirmed = agrees(data,kind,rows,side)
+        except Exception as exc:
+            raise ParseError('Independent spreadsheet reader could not confirm the source.') from exc
+        if not confirmed:
+            raise ParseError('Independent spreadsheet reader disagrees. Check the source rows and subtotal.')
+        coverage['row_check'] = 'confirmed'
+        return rows,coverage
     try:
         reader=PdfReader(BytesIO(data))
         if reader.is_encrypted: raise ParseError('Encrypted PDFs are unsupported.')
@@ -185,7 +194,7 @@ STAGES=[
  ('verify','Verification','Checks row conservation, arithmetic and evidence'),
  ('report','Reporting','Builds the structured reconciliation for review'),
 ]
-def run(left_bytes,right_bytes,left_name,right_name,progress=lambda *args:None):
+def run(left_bytes,right_bytes,left_name,right_name,progress=lambda *args:None, *, scans=None):
     def stage(k,fn):
         progress(k,'running',None)
         try:
@@ -194,7 +203,13 @@ def run(left_bytes,right_bytes,left_name,right_name,progress=lambda *args:None):
             progress(k,'failed',str(e)); raise
         progress(k,'complete',None); return result
     def read():
-        (l,lc),(r,rc)=extract_with_coverage(left_bytes,'A',left_name),extract_with_coverage(right_bytes,'B',right_name)
+        def source(key,data,side,name):
+            if scans and key in scans:
+                from .documents import reviewed
+                return reviewed(data,side,name,scans[key])
+            return extract_with_coverage(data,side,name)
+        l,lc=source('carrier',left_bytes,'A',left_name)
+        r,rc=source('contractor',right_bytes,'B',right_name)
         return l,r,dict(carrier=lc,contractor=rc)
     left,right,coverage=stage('extract',read)
     groups=stage('match',lambda:match(left,right))

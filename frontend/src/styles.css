@@ -19,3 +19,19 @@
 .import-guide{background:#edf5fc;border:1px solid #c9dfef;color:#234862;padding:14px;border-radius:10px;font-size:13px;line-height:1.5;margin:14px 0}
 .import-guide p{margin:5px 0}
 .import-guide a{font-weight:650;text-decoration:underline;text-underline-offset:3px}
+.documents{margin:14px 0}
+.doc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,315px),1fr));gap:12px;margin-top:12px}
+.doc-source{background:#f5f8fa;padding:14px;border:1px solid #d6e0e8;border-radius:10px;min-width:0;font-size:13px;overflow-wrap:anywhere}
+.doc-tools{display:flex;flex-wrap:wrap;gap:9px;align-items:center;margin:10px 0}
+.doc-tools button{padding:7px;color:#115846;background:white;border:1px solid #d6e0e8;border-radius:6px}
+.doc-tools button:disabled{opacity:.45}
+.page-scroll{overflow:auto;max-height:55vh;background:#e4ebef;padding:5px}
+.page-scroll img{width:100%;display:block}
+.page-scroll img.zoom{width:200%;max-width:none}
+.doc-source p,.doc-source details,.doc-source pre{margin:10px 0;line-height:1.5}
+.doc-source summary{cursor:pointer}
+.doc-source pre{overflow:auto;background:white;padding:10px}
+.doc-source label{display:block;font-weight:600}
+.doc-source textarea,.doc-source input{display:block;width:100%;padding:10px;border:1px solid #bacbd7;border-radius:6px;margin:6px 0 14px;font-weight:400}
+.doc-source textarea{white-space:pre;overflow:auto;font:13px/1.5 monospace}
+.doc-source .uncertain{color:#813b14;background:#ffefda;padding:7px;border-radius:5px}

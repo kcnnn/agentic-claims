@@ -11,9 +11,9 @@ def unverified(why=None):
     return failed
 
 
-def assess(finding, carrier, contractor, files):
+def assess(finding, carrier, contractor, files, scans=None):
     try:
-        result = engine.run(carrier, contractor, *files)
+        result = engine.run(carrier, contractor, *files, scans=scans)
     except ValueError:
         return unverified()
     return compare(finding, result, crosscheck.check(result, carrier, contractor))
@@ -28,7 +28,7 @@ def compare(finding, result, cross=None):
         ids = {r['id'] for r in fresh['left'] + fresh['right']}
         if cross.get('unsupported'):
             return dict(status='unverified', citations=[], notes=[
-                'The rows reproduced locally. Independent confirmation is unavailable for table imports. Check both original files manually.'])
+                'The rows reproduced locally. Spreadsheet checks cover individual rows only. Verify the finding against both originals manually.'])
         if cross['error']:
             return unverified('A second, independent PDF reader could not confirm the extracted rows.')
         if cross['extra']:

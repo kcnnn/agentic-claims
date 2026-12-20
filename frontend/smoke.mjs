@@ -8,6 +8,15 @@ const dom=new JSDOM('<!doctype html><html><body><div id="root"></div></body></ht
 globalThis.window=dom.window;globalThis.document=dom.window.document;
 globalThis.MutationObserver=dom.window.MutationObserver;
 const nativeFetch=globalThis.fetch;globalThis.fetch=(url,options)=>nativeFetch(new URL(url,base),options);
+let scanClaim
+if(process.env.TEST_OCR){
+ const form = new FormData()
+ form.set('title','OCR check')
+ for(const [side,name] of [['carrier','scanned-carrier.pdf'],['contractor','scanned-counterpart.csv']]){
+   form.set(side,await (await fetch('/'+name)).blob(),name)
+ }
+ scanClaim=await (await fetch('/api/claims',{method:'POST',body:form})).json()
+}
 const first=await (await fetch('/api/samples/1',{method:'POST'})).json()
 const second=await (await fetch('/api/samples/4',{method:'POST'})).json()
 const requests=[]
@@ -49,6 +58,27 @@ assert(!document.querySelector('.audit-broken'))
 auditOverride=null
 await click('Retry verification')
 await wait(()=>document.body.textContent.includes('Chain verified'),'audit recovery')
+if(scanClaim){
+ await click(scanClaim.id)
+ await click('Preview documents')
+ await wait(()=>document.querySelector('.page-scroll img'),'rendered scan')
+ await click('Read carrier scan')
+ await wait(()=>document.querySelector('.doc-source textarea'),'OCR transcript')
+ assert(!button('Run comparison'))
+ assert(document.querySelector('.doc-source textarea').value.includes('70.00'))
+ typeIn('.doc-source input','Sample reader')
+ await click('Confirm all')
+ await click('Edit transcription')
+ await wait(()=>!button('Run comparison'),'prevent running during edits')
+ typeIn('.doc-source textarea','unsaved correction')
+ await click('Hide documents')
+ await click('Preview documents')
+ assert.equal(document.querySelector('.doc-source textarea').value,'unsaved correction')
+ await click('Discard edits')
+ await click('Run comparison')
+ await wait(()=>document.body.textContent.includes('independently checked'),'sheet verification')
+ assert(document.querySelector('.summary').textContent.includes('$35.00'))
+}
 await click('Load sample');
 await click('Create sample claim');
 await click('Run supervisor locally');

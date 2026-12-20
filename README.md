@@ -137,8 +137,22 @@ The [carrier CSV](frontend/public/carrier-example.csv) and [contractor CSV](fron
 Use one header with unique, recognized columns in any order and one item per row. End with a row containing only **Subtotal** or **Total** and the sum of all item amounts. Omit taxes and adjustments. Use US decimal formatting, positive quantities and nonnegative prices. Amounts must match quantity times rate rounded half up to cents. Missing IDs use row order. Without a section, all items share General. Without codes, matching uses descriptions and the existing curated aliases.
 
 - CSV and Excel tables start with the header. Export one visible worksheet as values without formulas, hidden rows or hidden columns. The file limit is 10 MB, with up to 5,000 table lines and 64 columns. Workbook contents must fit within 25 MB unpacked.
-- Text PDF tables can use pipes or at least two spaces between columns. A compact single-space layout supports Description, Qty, Unit, Rate and Amount in that order. Keep descriptions on one line. Scans, encrypted files, arbitrary vendor layouts and OCR are unsupported.
-- The independent reader currently supports only the original PDF layout below. For table imports, **Check evidence** and supervisor screening return unverified and the supervisor pauses AI analysis. Verify both originals manually before approving. Spreadsheet references use row numbers. Table PDF line numbers refer to extracted text.
+- Text PDF tables can use pipes or at least two spaces between columns. A compact single-space layout supports Description, Qty, Unit, Rate and Amount in that order. Keep descriptions on one line. For image-only files use the separate OCR workflow below. Encrypted files and arbitrary layouts remain unsupported.
+- An independent row check uses Calamine for Excel and a second CSV tokenizer for CSV. Any mismatch in row fields or declared totals stops comparison. The separate finding-level PDF reader covers only the original PDF layout below. For table imports, **Check evidence** and supervisor screening return unverified and the supervisor pauses AI analysis. Verify both originals manually before approving. Spreadsheet references use row numbers. Table PDF line numbers refer to extracted text.
+
+### Document intelligence and local OCR
+
+Install the Python requirements, plus Poppler (`pdftoppm`) for page previews and Tesseract 5 with English data for OCR. Both executables must be on the server PATH. On Debian or Ubuntu install `poppler-utils tesseract-ocr tesseract-ocr-eng`. On macOS use `brew install poppler tesseract`. The original text comparison still works without these executables.
+
+1. In **New claim**, download the scanned carrier PDF and contractor CSV examples. Upload them to their respective sides and create the claim.
+2. Open **Preview documents & review scans**. Navigate and zoom the originals. Two PDFs appear side by side where space permits. Choose **Read carrier scan**.
+3. Check every page. Tesseract groups words by line. Large horizontal gaps suggest column boundaries, and the table importer maps known header aliases. Page confidence averages raw word scores. Lines with any word scoring below 80 are highlighted. Scores are review cues and cannot establish accuracy.
+4. Correct transcription mistakes and column labels against the image. Use pipe delimiters, one item per line and one final total across all pages. Enter a reviewer name and confirm before leaving. The app checks row arithmetic and the subtotal. Edits can be reconfirmed until comparison starts.
+5. Run comparison. The example compares two vents at $35 each with three at $35, giving a $35 increase. OCR transcriptions require manual evidence review. Reproducing the confirmed text cannot independently verify it against the image.
+
+OCR accepts up to five image-only pages per file and English printed tables. Use a separate text export for mixed text/image PDFs. The server retains source bytes, original OCR text and scores, latest confirmed page text, reviewer and audit events. Line references for scans point into the confirmed transcription. Each external tool has a 25-second timeout per page. OCR runs locally, without an AI key or remote OCR provider. This unauthenticated demo is for synthetic documents only.
+
+After building the frontend and starting a disposable API on port 8766, run `TEST_OCR=1 node smoke.mjs` in frontend to include the scan workflow. The real OCR unit test skips when the executables are absent.
 
 ### Original PDF format
 
@@ -149,7 +163,7 @@ LINE | 1 | Main roof | SHINGLE | Laminated composition shingles | 10 | SQ | 100 
 LINE ITEM TOTAL | 1000.00
 ```
 
-Use positive quantities, nonnegative rates/amounts, unique line IDs, and a subtotal equal to the exact computed sum of rows. Max 50 pages and 10 MB per PDF. No encrypted, scanned, arbitrary carrier/OCR, multi-line vendor layouts, item taxes, O&P, depreciation, or net claim settlement totals. The sample codes are fictional. The parser fails closed if declared totals are absent/inconsistent; it cannot detect every valid-looking omission where totals are also changed. Only the documented layouts are supported.
+Use positive quantities, nonnegative rates/amounts, unique line IDs, and a subtotal equal to the exact computed sum of rows. Max 50 pages and 10 MB per PDF. This text parser excludes encrypted files, scans, arbitrary carrier layouts, item taxes, O&P, depreciation, or net claim settlement totals. The sample codes are fictional. The parser fails closed if declared totals are absent/inconsistent; it cannot detect every valid-looking omission where totals are also changed. Only the documented layouts are supported.
 
 ### Matching and financial semantics
 

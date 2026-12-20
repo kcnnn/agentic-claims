@@ -1,6 +1,7 @@
 import React,{useState,useEffect} from 'react';
 import {createRoot} from 'react-dom/client';
 import './styles.css';
+import Documents from './Documents.jsx';
 const money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format((n||0)/100);
 const statusLabel={ready:'Ready to run',running:'Processing',review:'Needs review',approved:'Report approved',failed:'Failed',complete:'Complete',pending:'Queued'};
 async function api(path,opts={}){const r=await fetch('/api'+path,opts);if(!r.ok){let x;try{x=await r.json()}catch{}throw Error(typeof x?.detail==='string'?x.detail:'Request failed ('+r.status+')')}return r.json()}
@@ -51,6 +52,7 @@ function App(){
    }
    setError('')
    setLoadError('')
+   setEditingScans({})
    setSelected(c.id)
    setView('claims')
    setTab('findings')
@@ -58,6 +60,13 @@ function App(){
  }
  async function loadSample(){await action(async()=>{const c=await post('/samples/'+sampleId);update(c);open(c);setDialog(null)})}
  async function upload(e){e.preventDefault();let body=new FormData(e.currentTarget);await action(async()=>{const c=await api('/claims',{method:'POST',body});update(c);open(c);setDialog(null)})}
+ async function documentAction(path,body){
+   setBusy(true)
+   setError('')
+   try{update(await post(path,body))}finally{setBusy(false)}
+ }
+ const [editingScans,setEditingScans]=useState({})
+ const awaitingOCR=Object.values(editingScans).some(Boolean)||Object.values(claim?.documents||{}).some(d=>!d.confirmed)
  async function runClaim(){setTab('findings');await action(async()=>update(await post('/claims/'+selected+'/run')))}
  const requiresReview=f=>f.review_required||!!claim.supervisor?.queue[f.id]
  const flagged=result?.findings.filter(requiresReview)||[];
@@ -79,16 +88,17 @@ function App(){
  <div className="metrics"><Metric label="Total claims" value={claims.length} detail="Persisted locally"/><Metric label="Awaiting review" value={claims.filter(c=>c.status==='review').length} detail="Human decision required"/><Metric label="Approved reports" value={claims.filter(c=>c.status==='approved').length} detail="Not payment authorization"/><Metric label="Worker stages" value="6" detail="Deterministic comparison"/></div>
  <div className="workspace"><section className="panel queue"><div className="panel-heading"><h2>Claim queue</h2><span className="count">{claims.length}</span></div>{loading?<div className="empty small">Loading claims…</div>:loadError&&!selected?null:claims.length===0?<div className="empty small">No claims yet. Load a synthetic sample to get started.</div>:claims.map(c=><button key={c.id} disabled={busy} className={'claim-row '+(c.id===selected?'selected':'')} onClick={()=>open(c,true)}><small>{c.id}</small><b>{c.title}</b><Badge value={c.status}/></button>)}</section>
  <section className="panel detail">{loadError?<div role="alert" className="empty">Could not load {selected||'claims'} · {loadError} <button className="secondary" onClick={()=>setRetry(n=>n+1)}>Retry</button></div>:loading||(selected&&!claim)?<div role="status" className="empty">Loading claim details…</div>:!claim?<div className="empty"><div className="empty-icon">▤</div><h2>Start your first reconciliation</h2><p>Load a benchmark case or upload two estimates in PDF, CSV or Excel format.</p><button className="primary" onClick={()=>setDialog({type:'sample'})}>Load sample case</button></div>:<>
- <div className="claim-header"><div><div className="eyebrow">{claim.id}</div><h2>{claim.title}</h2><Badge value={claim.status}/></div><div className="stack-actions">{['ready','failed','running'].includes(claim.status)&&<button className="primary" disabled={busy} onClick={runClaim}>{busy?'Processing…':'▶ Run comparison'}</button>}{result&&<><a className="secondary" href={'/api/claims/'+selected+'/csv'}>CSV</a><a className="secondary" href={'/api/claims/'+selected+'/report'}>JSON</a></>}</div></div>
+ <div className="claim-header"><div><div className="eyebrow">{claim.id}</div><h2>{claim.title}</h2><Badge value={claim.status}/></div><div className="stack-actions">{['ready','failed','running'].includes(claim.status)&&<button className="primary" disabled={busy||awaitingOCR} onClick={runClaim}>{busy?'Processing…':'▶ Run comparison'}</button>}{result&&<><a className="secondary" href={'/api/claims/'+selected+'/csv'}>CSV</a><a className="secondary" href={'/api/claims/'+selected+'/report'}>JSON</a></>}</div></div>
  <div className="sources">{claim.files.map((f,i)=><a key={i} href={'/api/claims/'+selected+'/source/'+(i?'contractor':'carrier')}><span className="file-icon">{f.split('.').pop().toUpperCase()}</span><div><small>{i?'CONTRACTOR ESTIMATE':'CARRIER ESTIMATE'}</small><b>{f}</b></div><span>↗</span></a>)}</div>
+ <Documents key={claim.id} claim={claim} busy={busy} send={documentAction} onEditing={(side,active)=>setEditingScans(old=>({...old,[side]:active}))}/>
  {result?.coverage && Object.values(result.coverage).some(c=>c.format) && <div className="import-guide">
    <b>Manual source review required</b>
-   <p>{Object.entries(result.coverage).map(([side,c])=>side+' · '+c.parsed_rows+' rows').join(' / ')}</p>
-   <p>The independent reader supports only the original PDF layout. Compare imported rows with both source files before approving.</p>
+   <p>{Object.entries(result.coverage).map(([side,c])=>side+' · '+c.parsed_rows+' rows'+(c.row_check?' independently checked':c.format==='ocr'?' transcribed from scan':'')).join(' / ')}</p>
+   <p>Spreadsheet checks confirm individual rows. Verify the comparison against both original files before approving.</p>
  </div>}
  {claim.error&&<div className="error">{claim.error}</div>}
  <div className="tasks">{claim.tasks.map((t,i)=><div className={'task '+t.status} key={t.id}><span className="task-number">{t.status==='complete'?'✓':i+1}</span><div><b>{t.name}</b><small>{statusLabel[t.status]||t.status}{t.elapsed_ms!=null?' · '+t.elapsed_ms+' ms':''}</small></div></div>)}</div>
- {claim && <Supervisor claim={claim} busy={busy} onReview={openFinding} onRun={ai=>action(async()=>update(await post('/claims/'+selected+'/supervise?ai='+ai)))}/>}
+ {claim && <Supervisor claim={claim} busy={busy||awaitingOCR} onReview={openFinding} onRun={ai=>action(async()=>update(await post('/claims/'+selected+'/supervise?ai='+ai)))}/>}
  {result&&<><div className="summary"><Metric label="Carrier subtotal" value={money(totals.carrier_cents)}/><Metric label="Contractor subtotal" value={money(totals.contractor_cents)}/><Metric label="Net difference" value={money(totals.delta_cents)} detail="Contractor minus carrier" accent/></div>
  {claim.status==="approved" && <Supplement key={claim.id+"-"+claim.supplement?.version} claim={claim} busy={busy} submit={(path,data)=>action(async()=>update(await post("/claims/"+selected+"/supplement"+path,data)))}/>}
  {result && <ScopeReview claim={claim} busy={busy} onRun={()=>action(async()=>update(await post("/claims/"+selected+"/scope")))}/>}
@@ -108,12 +118,14 @@ function App(){
  </main>
  {dialog&&<div className="overlay" onClick={()=>!busy&&setDialog(null)}><div className="modal" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}><button className="close" onClick={()=>!busy&&setDialog(null)}>×</button>
  {dialog.type==='sample'&&<><h2>Load a synthetic claim</h2><p>Select one of the 20 benchmark scenarios. Creates a new local claim with two PDF sources.</p><label>Scenario<select value={sampleId} onChange={e=>setSampleId(e.target.value)}>{samples.map(s=><option key={s.id} value={s.id}>{s.id}. {s.title}</option>)}</select></label><button className="primary full" onClick={loadSample} disabled={busy}>Create sample claim</button></>}
- {dialog.type==='upload'&&<form onSubmit={upload}><h2>New estimate comparison</h2><p>Choose a text PDF, UTF-8 CSV or Excel (.xlsx) for each side. Formats may differ. Use synthetic data only, up to 10 MB per file.</p>
+ {dialog.type==='upload'&&<form onSubmit={upload}><h2>New estimate comparison</h2><p>Choose a PDF, UTF-8 CSV or Excel (.xlsx) for each side. Formats may differ. Use synthetic data only, up to 10 MB per file.</p>
  <div className="import-guide">
    <b>Table requirements</b>
-   <p>Include description, quantity, unit, unit price and amount. End with one subtotal. Use a single Excel sheet with values only. Scans need conversion first.</p>
+   <p>Include description, quantity, unit, unit price and amount. End with one subtotal. Use a single Excel sheet with values only. For image-only PDFs, choose Preview documents &amp; review scans after upload.</p>
    <p>Download example CSVs</p>
    <a href="/carrier-example.csv" download>Carrier</a> · <a href="/contractor-example.csv" download>Contractor</a>
+   <p>Try a scanned comparison</p>
+   <a href="/scanned-carrier.pdf" download>Scanned carrier PDF</a> · <a href="/scanned-counterpart.csv" download>Contractor CSV</a>
  </div><label>Claim label<input name="title" required placeholder="e.g. Synthetic roof estimate"/></label><label>Carrier estimate<input name="carrier" type="file" accept=".pdf,.csv,.xlsx" required/></label><label>Contractor estimate<input name="contractor" type="file" accept=".pdf,.csv,.xlsx" required/></label><button className="primary full" disabled={busy}>Create claim</button></form>}
  {dialog.type==='finding'&&<form onSubmit={submitReview}><h2>Finding {dialog.finding.id}</h2><p>{dialog.finding.key.join(' · ')} · {dialog.finding.method}</p><div className="evidence">{['left','right'].map((side,i)=><div key={side}><h3>{i?'Contractor':'Carrier'}</h3>{dialog.finding[side].length?dialog.finding[side].map(r=><div className="source-line" key={r.id}><b>{r.description}</b><small>{r.quantity} {r.unit} × ${r.rate} = {money(r.amount_cents)}</small><small>{r.evidence.file} · {locationLabel(r.evidence)}</small><code>{r.evidence.raw}</code></div>):<p>No corresponding line.</p>}</div>)}</div><EvidenceReview claim={claim} f={dialog.finding} busy={busy} onCheck={ai=>action(async()=>update(await post('/claims/'+selected+'/findings/'+dialog.finding.id+'/evidence?ai='+ai)))}/><Explanation claim={claim} f={dialog.finding} busy={busy} onExplain={()=>action(async()=>update(await post('/claims/'+selected+'/findings/'+dialog.finding.id+'/explain')))}/>{error&&<div role="alert" className="error">{error}</div>}<label>Reviewer<input value={reviewer} onChange={e=>setReviewer(e.target.value)} required disabled={claim.status==='approved'}/></label><label>Decision<select value={choice} onChange={e=>setChoice(e.target.value)} disabled={claim.status==='approved'}><option value="accepted">Accept finding</option><option value="rejected">Reject finding (document reason)</option><option value="needs_review">Escalate for review</option></select></label><label>Review note<textarea value={note} required={choice!=='accepted'} onChange={e=>setNote(e.target.value)} disabled={claim.status==='approved'}/></label>{claim.status==='review'&&<button className="primary full" disabled={busy}>Save review</button>}</form>}
  {dialog.type==='approve'&&<form onSubmit={approve}><h2>Approve reconciliation report</h2><p>This records a review decision. Original amounts remain unchanged, including findings rejected with notes. It does not authorize payment.</p><label>Reviewer<input required value={reviewer} onChange={e=>setReviewer(e.target.value)}/></label><label>Approval note<textarea value={note} onChange={e=>setNote(e.target.value)}/></label><button className="primary full" disabled={busy}>Confirm approval</button></form>}

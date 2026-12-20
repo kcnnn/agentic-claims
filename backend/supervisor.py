@@ -4,7 +4,7 @@ from . import crosscheck, engine, evidence, semantic, scope
 
 def screen(claim, a, b):
     findings = claim['result']['findings']
-    fresh = engine.run(a, b, *claim['files'])
+    fresh = engine.run(a, b, *claim['files'], scans=claim.get('documents'))
     cross = crosscheck.check(fresh, a, b)
     reviews = {f['id']: evidence.compare(f, fresh, cross) for f in findings}
     try:

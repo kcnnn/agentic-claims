@@ -1,4 +1,6 @@
+import hashlib
 import httpx
+from . import documents
 from . import tables, audit, semantic, scope, explanation, evidence, supplement, supervisor
 from pathlib import Path
 from contextlib import closing
@@ -154,12 +156,73 @@ def source(cid,side:Literal['carrier','contractor']):
     return Response(data,media_type=tables.MIME[kind],headers={
         'Content-Disposition':f'attachment; filename="{cid}-{side}.{kind}"','X-Content-Type-Options':'nosniff'})
 
+def document_source(cid,side):
+    state,a,b = load(cid)
+    data = a if side=='carrier' else b
+    if not data.startswith(b'%PDF-'):
+        raise HTTPException(422,'Page previews and OCR require a PDF.')
+    return state,data
+
+
+@app.get('/api/claims/{cid}/documents/{side}/pages/{page}')
+def preview_page(cid,side:Literal['carrier','contractor'],page:int):
+    _,data = document_source(cid,side)
+    try:
+        count = len(documents.read_pdf(data).pages)
+        if not 1<=page<=count:
+            raise ValueError('Page outside document.')
+        return Response(documents.render(data,page),media_type='image/png',
+                        headers={'X-Page-Count':str(count),'Cache-Control':'no-store'})
+    except ValueError as exc:
+        raise HTTPException(422,str(exc))
+
+
+@app.post('/api/claims/{cid}/documents/{side}/ocr')
+def scan_document(cid,side:Literal['carrier','contractor']):
+    state,data = document_source(cid,side)
+    if state['status'] not in ('ready','failed'):
+        raise HTTPException(409,'OCR must precede comparison.')
+    if side in state.get('documents',{}):
+        return state
+    try:
+        pages = documents.recognize(data)
+    except ValueError as exc:
+        raise HTTPException(422,str(exc))
+    state.setdefault('documents',{})[side] = dict(pages=pages,digest=hashlib.sha256(data).hexdigest())
+    state.update(status='ready',error=None)
+    event(state,'OCR captured',f'{side} · {len(pages)} pages awaiting review')
+    save(state)
+    return state
+
+
+@app.post('/api/claims/{cid}/documents/{side}/confirm')
+def confirm_document(cid,side:Literal['carrier','contractor'],body:documents.Confirmation):
+    with LOCK:
+        state,data = document_source(cid,side)
+        doc = state.get('documents',{}).get(side)
+        if not doc or state['status'] not in ('ready','failed') or body.version!=state['_v']:
+            raise HTTPException(409,'Reload the current transcription before editing.')
+        if not body.reviewer.strip():
+            raise HTTPException(422,'Reviewer required.')
+        doc.update(confirmed=body.pages,reviewer=body.reviewer.strip(),at=now())
+        index = 0 if side=='carrier' else 1
+        try:
+            rows,_ = documents.reviewed(data,'AB'[index],state['files'][index],doc)
+        except ValueError as exc:
+            raise HTTPException(422,str(exc))
+        event(state,'OCR confirmed',f"{side} · {len(rows)} rows by {doc['reviewer']}")
+        save(state)
+        return state
+
+
 @app.post('/api/claims/{cid}/run')
 def execute(cid):
     # Single local workflow worker; a durable audit trail, not a distributed queue.
     with LOCK:
         s,a,b=load(cid)
         if s['status'] in ('review','approved'): raise HTTPException(409,'Completed claim cannot be rerun; create a new revision.')
+        if any(not d.get('confirmed') for d in s.get('documents',{}).values()):
+            raise HTTPException(409,'Confirm scanned pages before comparison.')
         s.update(status='running',result=None,error=None)
         for t in s['tasks']: t.update(status='pending',elapsed_ms=None,error=None)
         event(s,'Run started','Six worker stages'); save(s)
@@ -170,7 +233,7 @@ def execute(cid):
             t.update(status=status,error=error,elapsed_ms=None if status=='running' else round((time.perf_counter()-timers[k])*1000,2))
             event(s,k+': '+status,error or t['name']); save(s)
         try:
-            s['result']=run(a,b,*s['files'],progress); s['status']='review'
+            s['result']=run(a,b,*s['files'],progress,scans=s.get('documents')); s['status']='review'
             event(s,'Review required','Reconciliation ready; no coverage or payment decision made')
         except Exception as e:
             s.update(status='failed',error=str(e)); event(s,'Run failed',str(e))
@@ -205,7 +268,7 @@ def review_evidence(cid, fid, ai: bool = False):
     finding = next((f for f in claim['result']['findings'] if f['id'] == fid), None)
     if not finding:
         raise HTTPException(404, 'Finding not found.')
-    review = evidence.assess(finding, a, b, claim['files'])
+    review = evidence.assess(finding, a, b, claim['files'],claim.get('documents'))
     if ai and review['citations']:
         data = evidence.model_input(review)
         if len(json.dumps(data)) > 24000:
