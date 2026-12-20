@@ -50,6 +50,19 @@ class ApiTests(unittest.TestCase):
         self.assertIn('text/csv',self.client.get(f'/api/claims/{cid}/csv').headers['content-type'])
         self.assertEqual(self.client.post(f'/api/claims/{cid}/run').status_code,409)
         self.assertEqual(self.client.get('/api/claims').json()[0]['id'],cid)
+    def test_csv_amounts_stay_numeric_and_text_is_escaped(self):
+        import csv,io
+        cid=self.client.post('/api/samples/20').json()['id']
+        r=self.client.post(f'/api/claims/{cid}/run').json()
+        credit=next(f for f in r['result']['findings'] if f['delta_cents']<0)
+        self.client.post(f'/api/claims/{cid}/findings/{credit["id"]}/review',
+                         json={'reviewer':'test','decision':'needs_review','note':'=HYPERLINK("http://x")'})
+        rows=list(csv.DictReader(io.StringIO(self.client.get(f'/api/claims/{cid}/csv').text)))
+        row=next(x for x in rows if x['Finding']==credit['id'])
+        self.assertEqual(row['Delta USD'],f"{credit['delta_cents']/100:.2f}")   # credit stays a plain negative number
+        self.assertFalse(row['Delta USD'].startswith("'"))
+        self.assertEqual(row['Reviewer note'],"'=HYPERLINK(\"http://x\")")       # free text is neutralised
+        self.assertEqual(row['Unit'],credit['key'][1]); self.assertEqual(row['Code'],credit['key'][2])
     def test_upload_and_extract(self):
         a,b=sample(2)
         r=self.client.post('/api/claims',data={'title':'Uploaded'},files={'carrier':('a.pdf',a,'application/pdf'),'contractor':('b.pdf',b,'application/pdf')})

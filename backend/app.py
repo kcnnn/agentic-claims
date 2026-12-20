@@ -434,10 +434,12 @@ def export_csv(cid):
     if not s['result']: raise HTTPException(409,'Run comparison first')
     output=io.StringIO(); w=csv.writer(output)
     def safe(v): return "'"+v if isinstance(v,str) and v[:1] in ('=','+','-','@','\t','\r') else v
-    w.writerow(['Claim','Report status','Finding','Section','Code','Unit','Carrier USD','Contractor USD','Delta USD','Quantity USD','Price USD','Scope USD','Flags','Evidence references','Decision','Reviewer note'])
+    w.writerow(['Claim','Report status','Finding','Section','Unit','Code','Carrier USD','Contractor USD','Delta USD','Quantity USD','Price USD','Scope USD','Flags','Evidence references','Decision','Reviewer note'])
     for f in s['result']['findings']:
         dec=f['decision'] or {}; evidence='; '.join(f"{r['evidence']['side']} p{r['evidence']['page']} l{r['evidence']['line']}" for r in f['left']+f['right'])
-        w.writerow([safe(x) for x in [cid,s['status'],f['id'],*f['key'],money(f['left_cents']),money(f['right_cents']),money(f['delta_cents']),money(f['quantity_cents']),money(f['price_cents']),money(f['scope_cents']),', '.join(f['kinds']),evidence,dec.get('decision','pending'),dec.get('note','')]])
+        amounts=[money(f[k]) for k in ('left_cents','right_cents','delta_cents','quantity_cents','price_cents','scope_cents')]
+        # Guard free text against spreadsheet formulas; leave numeric columns untouched so credits stay negative numbers.
+        w.writerow([safe(x) for x in [cid,s['status'],f['id'],*f['key']]]+amounts+[safe(x) for x in [', '.join(f['kinds']),evidence,dec.get('decision','pending'),dec.get('note','')]])
     return Response(output.getvalue(),media_type='text/csv',headers={'Content-Disposition':f'attachment; filename="{cid}.csv"'})
 
 @app.get('/api/evals/latest')
