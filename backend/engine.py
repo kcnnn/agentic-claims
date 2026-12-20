@@ -25,7 +25,13 @@ def canonical(row):
 
 class ParseError(ValueError): pass
 
-def extract(data, side, filename):
+AMOUNT=re.compile(r'\$\s?\d[\d,]*(?:\.\d{2})?\b|\b\d[\d,]*\.\d{2}\b')
+def row_like(line):
+    """Looks like a line item but is not the exact supported format (wrong case, missing spacing or prefix)."""
+    head=line.split('|')[0].strip().lower()
+    return '|' in line and (head=='line' or head.startswith('line item') or len(line.split('|'))>=9)
+
+def extract_with_coverage(data, side, filename):
     if not data.startswith(b'%PDF-'): raise ParseError('File must be a PDF.')
     if len(data)>10*1024*1024: raise ParseError('Limit: 10 MB per PDF.')
     try:
@@ -33,10 +39,13 @@ def extract(data, side, filename):
         if reader.is_encrypted: raise ParseError('Encrypted PDFs are unsupported.')
         if len(reader.pages)>50: raise ParseError('Limit: 50 pages per PDF.')
         rows=[]; declared=[]; seen=set(); digest=hashlib.sha256(data).hexdigest()
+        cov=dict(pages=len(reader.pages),text_lines=0,row_lines=0,total_lines=0,ignored_lines=0,ignored_with_amounts=[])
         for page_idx,page in enumerate(reader.pages,1):
             for line_idx,line in enumerate((page.extract_text() or '').splitlines(),1):
                 line=line.strip()
+                if line: cov['text_lines']+=1
                 if line.startswith('LINE |'):
+                    cov['row_lines']+=1
                     parts=[p.strip() for p in line.split('|')]
                     if len(parts)!=9: raise ParseError(f'Malformed row on page {page_idx}, line {line_idx}.')
                     _,rid,section,code,desc,qty,unit,rate,total=parts
@@ -48,13 +57,22 @@ def extract(data, side, filename):
                     rows.append(dict(id=f'{side}-{rid}',section=section,code=code,description=desc,quantity=str(q),unit=unit.upper(),rate=str(p),amount_cents=cents(t),
                                      evidence=dict(side=side,file=filename,page=page_idx,line=line_idx,raw=line,sha256=digest)))
                 elif line.startswith('LINE ITEM TOTAL |'):
+                    cov['total_lines']+=1
                     declared.append(cents(D(line.split('|')[1].strip().replace('$','').replace(',',''))))
+                elif line:
+                    if row_like(line): raise ParseError(f'Row-like line not in the supported format on page {page_idx}, line {line_idx}; refusing to skip it.')
+                    cov['ignored_lines']+=1
+                    if AMOUNT.search(line) and len(cov['ignored_with_amounts'])<20:
+                        cov['ignored_with_amounts'].append(dict(page=page_idx,line=line_idx,raw=line[:200]))
         if not rows: raise ParseError('No supported line items found. Use included text-based sample PDFs; OCR and arbitrary carrier formats are not supported.')
         if len(declared)!=1 or sum(r['amount_cents'] for r in rows)!=declared[0]:
             raise ParseError('Missing or inconsistent declared line-item subtotal; incomplete extraction cannot proceed.')
-        return rows
+        cov['parsed_rows']=len(rows)
+        return rows,cov
     except ParseError: raise
     except Exception as exc: raise ParseError('PDF could not be parsed safely; check format and numeric fields.') from exc
+
+def extract(data, side, filename): return extract_with_coverage(data, side, filename)[0]
 
 def match(left,right):
     a,b=defaultdict(list),defaultdict(list)
@@ -103,7 +121,7 @@ def analyze_price(groups):
                  review_required=bool(kinds) or bool(delta),decision=None)
     return groups
 
-def verify(left,right,groups):
+def verify(left,right,groups,coverage=None):
     a=[r for g in groups for r in g['left']]; b=[r for g in groups for r in g['right']]
     checks={
       'All extracted rows assigned exactly once':Counter(r['id'] for r in a)==Counter(r['id'] for r in left) and Counter(r['id'] for r in b)==Counter(r['id'] for r in right),
@@ -112,6 +130,8 @@ def verify(left,right,groups):
       'Combined delta reconciles':sum(g['delta_cents'] for g in groups)==sum(r['amount_cents'] for r in right)-sum(r['amount_cents'] for r in left),
       'Source rows recompute':all(cents(D(r['quantity'])*D(r['rate']))==r['amount_cents'] for r in a+b),
     }
+    if coverage is not None:
+        checks['No skipped text carries amounts']=not any(c['ignored_with_amounts'] for c in coverage.values())
     return dict(checks=checks,passed=all(checks.values()))
 
 STAGES=[
@@ -130,14 +150,17 @@ def run(left_bytes,right_bytes,left_name,right_name,progress=lambda *args:None):
         except Exception as e:
             progress(k,'failed',str(e)); raise
         progress(k,'complete',None); return result
-    left,right=stage('extract',lambda:(extract(left_bytes,'A',left_name),extract(right_bytes,'B',right_name)))
+    def read():
+        (l,lc),(r,rc)=extract_with_coverage(left_bytes,'A',left_name),extract_with_coverage(right_bytes,'B',right_name)
+        return l,r,dict(carrier=lc,contractor=rc)
+    left,right,coverage=stage('extract',read)
     groups=stage('match',lambda:match(left,right))
     stage('scope',lambda:analyze_scope(groups)); stage('price',lambda:analyze_price(groups))
-    verification=stage('verify',lambda:verify(left,right,groups))
+    verification=stage('verify',lambda:verify(left,right,groups,coverage))
     def report():
         if not verification['passed']: raise ValueError('Verification failed; human investigation required.')
         A=sum(r['amount_cents'] for r in left); B=sum(r['amount_cents'] for r in right)
-        return dict(left_rows=left,right_rows=right,findings=groups,verification=verification,
+        return dict(left_rows=left,right_rows=right,findings=groups,verification=verification,coverage=coverage,
                     totals=dict(carrier_cents=A,contractor_cents=B,delta_cents=B-A,
                     quantity_cents=sum(g['quantity_cents'] for g in groups),pricing_cents=sum(g['price_cents'] for g in groups),scope_cents=sum(g['scope_cents'] for g in groups)))
     return stage('report',report)
