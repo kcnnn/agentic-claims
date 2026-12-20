@@ -8,11 +8,47 @@ const dom=new JSDOM('<!doctype html><html><body><div id="root"></div></body></ht
 globalThis.window=dom.window;globalThis.document=dom.window.document;
 globalThis.MutationObserver=dom.window.MutationObserver;
 const nativeFetch=globalThis.fetch;globalThis.fetch=(url,options)=>nativeFetch(new URL(url,base),options);
+const first=await (await fetch('/api/samples/1',{method:'POST'})).json()
+const second=await (await fetch('/api/samples/4',{method:'POST'})).json()
+const requests=[]
+let auditOverride=null,failDetail=false
+globalThis.fetch=(url,options)=>{
+ requests.push(String(url))
+ if(failDetail && url==='/api/claims/'+first.id)return Promise.resolve(new Response('',{status:503}))
+ if(auditOverride && String(url).endsWith('/audit/verify')) return Promise.resolve(auditOverride())
+ return nativeFetch(new URL(url,base),options)
+}
 const bundle=readdirSync('dist/assets').find(x=>x.endsWith('.js'));
 await import(pathToFileURL(resolve('dist/assets',bundle)).href);
 async function wait(fn,what){for(let i=0;i<150;i++){const v=fn();if(v)return v;await new Promise(r=>setTimeout(r,40))}throw Error('Timeout: '+what+'\n'+document.body.textContent.slice(0,3000))}
 const button=text=>[...document.querySelectorAll('button')].find(x=>x.textContent.trim().includes(text)&&!x.disabled);
 const click=async text=>(await wait(()=>button(text),text)).click();
+await wait(()=>document.querySelector('.claim-header')?.textContent.includes(second.id),'latest claim')
+assert(requests.includes('/api/claims?summary=true'))
+assert(!requests.includes('/api/claims'))
+assert(!requests.includes('/api/claims/'+first.id))
+failDetail=true
+await click(first.id)
+await wait(()=>button('Retry'),'detail failure')
+assert(!document.querySelector('.claim-header'))
+failDetail=false
+await click('Retry')
+await wait(()=>document.querySelector('.claim-header')?.textContent.includes(first.id),'selected claim')
+assert(requests.includes('/api/claims/'+first.id))
+await click('Audit trail')
+await wait(()=>document.body.textContent.includes('Chain verified'),'initial audit')
+assert(requests.includes('/api/claims/'+first.id+'/audit/verify'))
+auditOverride=()=>Response.json({ok:false,broken_at:first.audit[0].seq,events:1,head:'0'.repeat(64),keyed:true})
+await click('Verify again')
+await wait(()=>document.querySelector('.audit-broken'),'broken event')
+assert(document.body.textContent.includes('HMAC-SHA-256'))
+auditOverride=()=>new Response('',{status:503})
+await click('Verify again')
+await wait(()=>button('Retry verification'),'verification error')
+assert(!document.querySelector('.audit-broken'))
+auditOverride=null
+await click('Retry verification')
+await wait(()=>document.body.textContent.includes('Chain verified'),'audit recovery')
 await click('Load sample');
 await click('Create sample claim');
 await click('Run supervisor locally');
@@ -38,9 +74,12 @@ const link=await wait(()=>document.querySelector('.supplement a'),'approved down
 const letter=await (await fetch(link.getAttribute('href'))).text()
 assert(letter.includes('Please review the attached comparison.'))
 assert(letter.includes('$165.00'))
+await click('Audit trail')
+await wait(()=>document.body.textContent.includes('Chain verified'),'approved audit')
+assert(document.querySelectorAll('.checks .audit').length>3)
 await click('Evaluations');
 await click('Run 20 cases');
 await wait(()=>document.body.textContent.includes('20 / 20'),'benchmark');
 assert(document.body.textContent.includes('100%'));
-console.log('DOM + live API smoke test passed: sample, comparison, 3 reviews, approval, supplement edit and download, 20 eval cases.');
+console.log('DOM + live API smoke test passed: summaries, detail retry, audit checks, sample, comparison, 3 reviews, approval, supplement edit and download, 20 eval cases.');
 dom.window.close();

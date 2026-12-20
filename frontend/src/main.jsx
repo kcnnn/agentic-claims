@@ -8,16 +8,54 @@ const post=(path,body)=>api(path,{method:'POST',...(body?{headers:{'Content-Type
 function Badge({value}){return <span className={'badge '+value}><i/>{statusLabel[value]||value}</span>}
 function App(){
  const [claims,setClaims]=useState([]),[samples,setSamples]=useState([]),[selected,setSelected]=useState(null),[view,setView]=useState('claims'),[tab,setTab]=useState('findings'),[dialog,setDialog]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[evals,setEvals]=useState(null),[reviewer,setReviewer]=useState('Demo reviewer'),[filter,setFilter]=useState('all'),[note,setNote]=useState(''),[choice,setChoice]=useState('accepted'),[sampleId,setSampleId]=useState('20');
- const claim=claims.find(c=>c.id===selected), result=claim?.result, totals=result?.totals;
- const update=c=>setClaims(old=>[c,...old.filter(x=>x.id!==c.id)]);
- const reload=async()=>{const c=await api('/claims');setClaims(c);setSelected(s=>s||c[0]?.id||null)};
- useEffect(()=>{reload().catch(e=>setError(e.message));api('/samples').then(setSamples).catch(e=>setError(e.message));api('/evals/latest').then(setEvals).catch(e=>setError(e.message))},[]);
+ const [detail,setDetail]=useState(null),[loading,setLoading]=useState(true)
+ const [loadError,setLoadError]=useState(''),[retry,setRetry]=useState(0)
+ const claim=detail?.id===selected?detail:null, result=claim?.result, totals=result?.totals
+ function update(c){
+   const {id,title,status,created,_v:version}=c
+   setDetail(old=>old?.id===id && old._v>version?old:c)
+   setClaims(old=>{
+     const summary={id,title,status,created,version}
+     if(!old.some(x=>x.id===id)) return [summary,...old]
+     return old.map(x=>x.id===id && x.version<=version?summary:x)
+   })
+ }
+ useEffect(()=>{
+   const controller=new AbortController()
+   const opts={signal:controller.signal}
+   setLoadError('')
+   if(!selected){
+     setLoading(true)
+     api('/claims?summary=true',opts).then(rows=>{
+       if(controller.signal.aborted) return
+       setClaims(rows)
+       setSelected(rows[0]?.id||null)
+     }).catch(e=>{if(!controller.signal.aborted)setLoadError(e.message)})
+       .finally(()=>{if(!controller.signal.aborted)setLoading(false)})
+   }else if(!claim){
+     api('/claims/'+selected,opts).then(c=>{if(!controller.signal.aborted)update(c)})
+       .catch(e=>{if(!controller.signal.aborted)setLoadError(e.message)})
+   }
+   return ()=>controller.abort()
+ },[selected,retry])
+ useEffect(()=>{api('/samples').then(setSamples).catch(e=>setError(e.message));api('/evals/latest').then(setEvals).catch(e=>setError(e.message))},[])
  useEffect(()=>{if(!busy||!selected)return;let active=true;const id=setInterval(()=>api('/claims/'+selected).then(c=>{if(active)update(c)}).catch(()=>{}),500);return()=>{active=false;clearInterval(id)}},[busy,selected]);
  async function action(fn){setBusy(true);setError('');try{await fn()}catch(e){setError(e.message)}finally{setBusy(false)}}
- function open(c){setSelected(c.id);setView('claims');setTab('findings');setFilter('all')}
+ function open(c,fetchDetail=false){
+   if(fetchDetail){
+     setDetail(null)
+     if(c.id===selected)setRetry(n=>n+1)
+   }
+   setError('')
+   setLoadError('')
+   setSelected(c.id)
+   setView('claims')
+   setTab('findings')
+   setFilter('all')
+ }
  async function loadSample(){await action(async()=>{const c=await post('/samples/'+sampleId);update(c);open(c);setDialog(null)})}
  async function upload(e){e.preventDefault();let body=new FormData(e.currentTarget);await action(async()=>{const c=await api('/claims',{method:'POST',body});update(c);open(c);setDialog(null)})}
- async function runClaim(){await action(async()=>update(await post('/claims/'+selected+'/run')))}
+ async function runClaim(){setTab('findings');await action(async()=>update(await post('/claims/'+selected+'/run')))}
  const requiresReview=f=>f.review_required||!!claim.supervisor?.queue[f.id]
  const flagged=result?.findings.filter(requiresReview)||[];
  const outstanding=result?.findings.filter(f=>claim.supervisor?.recheck?.includes(f.id)||f.decision?.decision==='needs_review'||(requiresReview(f)&&!f.decision))||[];
@@ -30,14 +68,14 @@ function App(){
  <div className="nav-label">WORKSPACE</div>
  {['claims','evaluations','architecture'].map((v,i)=><button key={v} className={'nav '+(v===view?'active':'')} onClick={()=>{setView(v);setError('')}}><span>{['▤','◎','◈'][i]}</span>{['Claim workspace','Evaluations','Worker registry'][i]}</button>)}
  <div className="nav-label">DEPARTMENT</div><div className="dept"><b>Estimate reconciliation</b><small>6 deterministic workers</small><span className="online">● Operational</span></div>
- <div className="sidebar-bottom"><div className="local">● Local prototype</div><small>No external AI or Verisk access.<br/>Use synthetic data only.</small></div></aside>
+ <div className="sidebar-bottom"><div className="local">● Local prototype</div><small>External AI is optional.<br/>Use synthetic data only.</small></div></aside>
  <main>
- <header><div><div className="eyebrow">PROPERTY CLAIMS / {view.toUpperCase()}</div><h1>{view==='claims'?'Claim workspace':view==='evaluations'?'Evaluation center':'Worker registry'}</h1></div><div className="header-actions">{view==='claims'?<><button className="secondary" onClick={()=>setDialog({type:'sample'})}>Load sample</button><button className="primary" onClick={()=>setDialog({type:'upload'})}>＋ New claim</button></>:view==='evaluations'?<button className="primary" disabled={busy} onClick={()=>action(async()=>setEvals(await post('/evals')))}>{busy?'Running…':'▶ Run 20 cases'}</button>:null}</div></header>
+ <header><div><div className="eyebrow">PROPERTY CLAIMS / {view.toUpperCase()}</div><h1>{view==='claims'?'Claim workspace':view==='evaluations'?'Evaluation center':'Worker registry'}</h1></div><div className="header-actions">{view==='claims'?<><button disabled={loading||busy} className="secondary" onClick={()=>setDialog({type:'sample'})}>Load sample</button><button disabled={loading||busy} className="primary" onClick={()=>setDialog({type:'upload'})}>＋ New claim</button></>:view==='evaluations'?<button className="primary" disabled={busy} onClick={()=>action(async()=>setEvals(await post('/evals')))}>{busy?'Running…':'▶ Run 20 cases'}</button>:null}</div></header>
  {error&&<div className="error" role="alert">{error}<button onClick={()=>setError('')}>×</button></div>}
  {view==='claims'&&<>
- <div className="metrics"><Metric label="Total claims" value={claims.length} detail="Persisted locally"/><Metric label="Awaiting review" value={claims.filter(c=>c.status==='review').length} detail="Human decision required"/><Metric label="Approved reports" value={claims.filter(c=>c.status==='approved').length} detail="Not payment authorization"/><Metric label="Worker stages" value="6" detail="No live LLM calls"/></div>
- <div className="workspace"><section className="panel queue"><div className="panel-heading"><h2>Claim queue</h2><span className="count">{claims.length}</span></div>{claims.length===0?<div className="empty small">No claims yet. Load a synthetic sample to get started.</div>:claims.map(c=><button key={c.id} className={'claim-row '+(c.id===selected?'selected':'')} onClick={()=>open(c)}><small>{c.id}</small><b>{c.title}</b><Badge value={c.status}/></button>)}</section>
- <section className="panel detail">{!claim?<div className="empty"><div className="empty-icon">▤</div><h2>Start your first reconciliation</h2><p>Load a benchmark case or upload two supported text-based PDFs.</p><button className="primary" onClick={()=>setDialog({type:'sample'})}>Load sample case</button></div>:<>
+ <div className="metrics"><Metric label="Total claims" value={claims.length} detail="Persisted locally"/><Metric label="Awaiting review" value={claims.filter(c=>c.status==='review').length} detail="Human decision required"/><Metric label="Approved reports" value={claims.filter(c=>c.status==='approved').length} detail="Not payment authorization"/><Metric label="Worker stages" value="6" detail="Deterministic comparison"/></div>
+ <div className="workspace"><section className="panel queue"><div className="panel-heading"><h2>Claim queue</h2><span className="count">{claims.length}</span></div>{loading?<div className="empty small">Loading claims…</div>:loadError&&!selected?null:claims.length===0?<div className="empty small">No claims yet. Load a synthetic sample to get started.</div>:claims.map(c=><button key={c.id} disabled={busy} className={'claim-row '+(c.id===selected?'selected':'')} onClick={()=>open(c,true)}><small>{c.id}</small><b>{c.title}</b><Badge value={c.status}/></button>)}</section>
+ <section className="panel detail">{loadError?<div role="alert" className="empty">Could not load {selected||'claims'} · {loadError} <button className="secondary" onClick={()=>setRetry(n=>n+1)}>Retry</button></div>:loading||(selected&&!claim)?<div role="status" className="empty">Loading claim details…</div>:!claim?<div className="empty"><div className="empty-icon">▤</div><h2>Start your first reconciliation</h2><p>Load a benchmark case or upload two supported text-based PDFs.</p><button className="primary" onClick={()=>setDialog({type:'sample'})}>Load sample case</button></div>:<>
  <div className="claim-header"><div><div className="eyebrow">{claim.id}</div><h2>{claim.title}</h2><Badge value={claim.status}/></div><div className="stack-actions">{['ready','failed','running'].includes(claim.status)&&<button className="primary" disabled={busy} onClick={runClaim}>{busy?'Processing…':'▶ Run comparison'}</button>}{result&&<><a className="secondary" href={'/api/claims/'+selected+'/csv'}>CSV</a><a className="secondary" href={'/api/claims/'+selected+'/report'}>JSON</a></>}</div></div>
  <div className="sources">{claim.files.map((f,i)=><a key={i} href={'/api/claims/'+selected+'/source/'+(i?'contractor':'carrier')}><span className="file-icon">PDF</span><div><small>{i?'CONTRACTOR ESTIMATE':'CARRIER ESTIMATE'}</small><b>{f}</b></div><span>↗</span></a>)}</div>
  {claim.error&&<div className="error">{claim.error}</div>}
@@ -52,8 +90,10 @@ function App(){
  <div className="table-wrap"><table><thead><tr><th>Line item / evidence</th><th>Carrier</th><th>Contractor</th><th>Difference</th><th>Review</th></tr></thead><tbody>{visible.map(f=><tr key={f.id}><td><b>{(f.left[0]||f.right[0]).description}</b><small>{f.key[0]} · {f.key[1]} · {f.method}</small><div className="tags">{f.kinds.map(k=><span key={k}>{k}</span>)}</div></td><td>{money(f.left_cents)}</td><td>{money(f.right_cents)}</td><td className={f.delta_cents?'delta':''}>{money(f.delta_cents)}</td><td><button className="link" onClick={()=>openFinding(f)}>{f.decision?.decision|| (requiresReview(f)?'Review':'Inspect')} →</button></td></tr>)}</tbody></table>{!visible.length&&<p className="empty small">No findings in this view.</p>}</div>
  <div className="review-footer"><div><b>{claim.status==='approved'?'Report approved':outstanding.length?'Review outstanding findings':'Ready for report approval'}</b><small>Approval confirms this report only, not coverage or payment.</small></div>{claim.status==='review'&&<button className="primary" disabled={outstanding.length>0||busy} onClick={()=>{setNote('');setDialog({type:'approve'})}}>Approve report</button>}</div></>}
  {tab==='verification'&&<div className="checks">{Object.entries(result.verification.checks).map(([k,v])=><div key={k}><span className={v?'pass':'fail'}>{v?'✓':'×'}</span>{k}</div>)}<p>Mechanical verification does not establish appropriate scope, pricing or coverage.</p></div>}
- {tab==='audit'&&<div className="checks">{claim.audit.map((e,i)=><div className="audit" key={i}><small>{new Date(e.at).toLocaleString()}</small><b>{e.action}</b><span>{e.detail}</span></div>)}</div>}</>}
- {!result&&<div className="empty small">Run the six-worker workflow to generate a reconciliation report.</div>}
+ </>}
+ {!result&&<div className="tabs"><button className={tab==='audit'?'current':''} onClick={()=>setTab(tab==='audit'?'findings':'audit')}>Audit trail</button></div>}
+ {tab==='audit'&&<AuditTrail key={claim.id+'-'+claim._v} claim={claim}/>}
+ {!result&&tab!=='audit'&&<div className="empty small">Run the six-worker workflow to generate a reconciliation report.</div>}
  </>}</section></div></>}
  {view==='evaluations'&&<><div className="metrics three"><Metric label="Benchmark library" value="20" detail="Synthetic estimate pairs"/><Metric label="Passed" value={evals?evals.passed+' / '+evals.total:'—'} detail="Last run"/><Metric label="Pass rate" value={evals?Math.round(evals.passed/evals.total*100)+'%':'—'} detail="Synthetic cases only"/></div><section className="panel"><div className="panel-heading"><div><h2>Benchmark results</h2><small>Expected deltas, grouping, discrepancy flags, extraction count and verification.</small></div></div><div className="table-wrap"><table><thead><tr><th>Case</th><th>Scenario</th><th>Expected delta</th><th>Actual delta</th><th>Checks</th><th>Status</th></tr></thead><tbody>{(evals?.results||samples).map(c=><tr key={c.id}><td>{String(c.id).padStart(2,'0')}</td><td><b>{c.title}</b></td><td>{c.expected_delta!=null?money(c.expected_delta):'—'}</td><td>{c.actual_delta!=null?money(c.actual_delta):'—'}</td><td>{c.checks?Object.values(c.checks).filter(Boolean).length+'/'+Object.keys(c.checks).length:'—'}</td><td>{evals?<Badge value={c.passed?'complete':'failed'}/>:<span className="muted">Not run</span>}</td></tr>)}</tbody></table></div><p className="footnote">This benchmark checks designed synthetic examples, not performance on actual insurer or contractor documents.</p></section></>}
  {view==='architecture'&&<><div className="architecture"><h2>Estimate reconciliation department</h2><p>Real local task execution, shared SQLite claim state and explicit human review. Worker stages run sequentially with durable status and evidence.</p><div className="worker-grid">{['Extraction|Parse supported PDF rows; retain page, raw line and file hash','Matching|Group by section, unit, code and curated aliases','Scope analysis|Detect missing line items and quantify differences','Pricing analysis|Calculate net cost and attribution with Decimal','Verification|Check row conservation, evidence and reconciled amounts','Reporting|Produce structured report and export'].map((s,i)=><div className="panel worker" key={s}><span className="task-number">{i+1}</span><h3>{s.split('|')[0]}</h3><p>{s.split('|')[1]}</p><span className="badge complete"><i/>Implemented</span></div>)}</div><section className="panel padding"><h2>Extension boundaries</h2><p><b>Implemented:</b> six deterministic workers, API, SQLite, PDF parsing for the supplied format, evaluation runner, human decisions and audit history.</p><p><b>Not implemented:</b> model-powered semantic agents, autonomous swarms, OCR, arbitrary estimate formats, distributed execution, carrier integrations, identity/authentication, coverage decisions and payments.</p></section></div></>}
@@ -65,6 +105,38 @@ function App(){
  {dialog.type==='approve'&&<form onSubmit={approve}><h2>Approve reconciliation report</h2><p>This records a review decision. Original amounts remain unchanged, including findings rejected with notes. It does not authorize payment.</p><label>Reviewer<input required value={reviewer} onChange={e=>setReviewer(e.target.value)}/></label><label>Approval note<textarea value={note} onChange={e=>setNote(e.target.value)}/></label><button className="primary full" disabled={busy}>Confirm approval</button></form>}
  {error&&<p className="error">{error}</p>}</div></div>}
  </div>}
+function AuditTrail({claim}){
+ const [check,setCheck]=useState(null),[attempt,setAttempt]=useState(0)
+ useEffect(()=>{
+   const controller=new AbortController()
+   api('/claims/'+claim.id+'/audit/verify',{signal:controller.signal,cache:'no-store'})
+     .then(data=>{if(!controller.signal.aborted)setCheck(data)})
+     .catch(e=>{if(!controller.signal.aborted)setCheck({error:e.message})})
+   return ()=>controller.abort()
+ },[claim.id,attempt])
+ const stale=check && !check.error && check.events!==claim.audit.length
+ function verify(){setCheck(null);setAttempt(n=>n+1)}
+ return <div className="checks">
+   <section className={'audit-check '+(!check?'pending':check.error||!check.ok||stale?'warning':'valid')}>
+     <div aria-live="polite">
+       {!check?<b>Verifying audit chain…</b>:check.error?
+         <b role="alert">Verification unavailable · {check.error}</b>:<>
+         <b>{!check.ok?'Chain broken at event #'+check.broken_at:stale?'Event count changed':'Chain verified'}</b>
+         <p>{check.events} {check.events===1?'event':'events'} · {check.keyed?'HMAC-SHA-256 · keyed':'SHA-256 · unkeyed'}</p>
+         {!check.keyed && <p>Anyone with database write access can recompute an unkeyed chain.</p>}
+         {stale && <p>Reselect this claim in the queue to load the current history.</p>}
+         {!check.ok && <p>Review the event history and audit key configuration before relying on this record.</p>}
+         <details><summary>{check.ok?'Chain head':'Last verified hash'}</summary><code>{check.head}</code></details>
+       </>}
+     </div>
+     <button className="secondary" disabled={!check} onClick={verify}>{check?.error?'Retry verification':'Verify again'}</button>
+   </section>
+   {claim.audit.map(e=><div className={'audit'+(check?.broken_at===e.seq?' audit-broken':'')} key={e.seq}>
+     <small>#{e.seq} · {new Date(e.at).toLocaleString()}</small><b>{e.action}</b><span>{e.detail}</span>
+   </div>)}
+ </div>
+}
+
 function Supervisor({claim,busy,onRun,onReview}){
  const flow=claim.supervisor
  const approved=claim.status==='approved'

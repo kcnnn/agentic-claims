@@ -8,3 +8,11 @@
 .supplement pre{white-space:pre-wrap;font:inherit;background:white;border:1px solid #bfdfdb;border-radius:8px;padding:14px}
 .supplement label{display:block;margin:12px 0}
 .supplement textarea,.supplement input{display:block;width:100%;margin-top:6px;font:inherit;padding:10px;border:1px solid #99bbb7;border-radius:6px}
+.audit-check{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:12px;border:1px solid #ccdbe4;border-radius:10px;padding:16px;background:#f6f9fb}
+.audit-check>div{flex:1 1 240px;min-width:0}
+.audit-check.valid{background:#edf9f5;border-color:#b0dfce;color:#115846}
+.audit-check.warning,.checks .audit-broken{background:#fff2ec;border-color:#edbba8;color:#8a341c}
+.audit-check p{margin:6px 0;color:#41596c}
+.audit-check summary{cursor:pointer;font-size:12px;font-weight:600}
+.audit-check code{display:block;margin-top:6px;overflow-wrap:anywhere}
+.checks .audit{overflow-wrap:anywhere}
